@@ -5,6 +5,7 @@ import { useUserRole } from "@/hooks/useUserRole";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnalyticsSummary } from "@/components/admin/AnalyticsSummary";
 import { OverviewTab } from "@/components/admin/OverviewTab";
+import { GrowthInsightsTab } from "@/components/admin/GrowthInsightsTab";
 import { UserDataTable } from "@/components/admin/UserDataTable";
 import { EventsTab } from "@/components/admin/EventsTab";
 import { RideMembershipTable } from "@/components/admin/RideMembershipTable";
@@ -61,6 +62,7 @@ const Admin = () => {
           <div className="overflow-x-auto">
             <TabsList className="inline-flex w-auto min-w-full md:min-w-0">
               <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="growth">AI Insights</TabsTrigger>
               <TabsTrigger value="users">Users</TabsTrigger>
               <TabsTrigger value="events">Events</TabsTrigger>
               <TabsTrigger value="rides">Rides</TabsTrigger>
@@ -73,6 +75,10 @@ const Admin = () => {
 
           <TabsContent value="overview" className="mt-6">
             <OverviewTab />
+          </TabsContent>
+
+          <TabsContent value="growth" className="mt-6">
+            <GrowthInsightsTab />
           </TabsContent>
 
           <TabsContent value="users" className="mt-6">
