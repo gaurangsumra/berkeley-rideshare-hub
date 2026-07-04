@@ -11,6 +11,7 @@ import { PhotoEditorDialog } from "@/components/PhotoEditorDialog";
 import { ImportCalendarDialog } from "@/components/ImportCalendarDialog";
 import { Calendar } from "lucide-react";
 import { Database } from "@/integrations/supabase/types";
+import { getInvitePreview, redeemInvite, inviteErrorMessage } from "@/lib/invites";
 
 type Profile = Database['public']['Tables']['profiles']['Row'];
 
@@ -78,61 +79,42 @@ const Onboarding = () => {
   }, [navigate]);
 
   const validateAndFetchInvite = async (token: string) => {
-    try {
-      // First, fetch just the invite record (no nested joins to avoid RLS issues)
-      const { data: invite, error: inviteError } = await supabase
-        .from('ride_invites')
-        .select('ride_id, expires_at, max_uses, use_count, inviter_name, invited_email')
-        .eq('invite_token', token)
-        .single();
+    // Validation happens server-side via get_invite_preview; the ride_invites
+    // table is no longer client-readable.
+    const preview = await getInvitePreview(token);
 
-      if (inviteError || !invite) {
-        toast.error("Invalid invite link");
-        navigate('/auth');
-        return null;
-      }
-
-      // Check if invite is expired
-      if (new Date(invite.expires_at) < new Date()) {
-        toast.error("This invite link has expired");
-        navigate('/auth');
-        return null;
-      }
-
-      // Check if invite has reached max uses
-      if (invite.max_uses && invite.use_count >= invite.max_uses) {
-        toast.error("This invite link has been fully used");
-        navigate('/auth');
-        return null;
-      }
-
-      // Separately fetch ride and event details (public data)
-      const { data: rideGroup } = await supabase
-        .from('ride_groups')
-        .select('departure_time, event_id, capacity, events(name, destination)')
-        .eq('id', invite.ride_id)
-        .single();
-
-      // Check if ride has already departed
-      if (rideGroup && new Date(rideGroup.departure_time) < new Date()) {
-        toast.error("This ride has already departed");
-        navigate('/auth');
-        return null;
-      }
-
-      // Combine the data for display
-      const inviteWithDetails = {
-        ...invite,
-        ride_groups: rideGroup
-      };
-
-      setInviteDetails(inviteWithDetails);
-      return inviteWithDetails;
-    } catch (error) {
+    if (!preview) {
       toast.error("Failed to validate invite link");
       navigate('/auth');
       return null;
     }
+
+    if (!preview.valid) {
+      toast.error(inviteErrorMessage(preview));
+      navigate('/auth');
+      return null;
+    }
+
+    const inviteWithDetails: InviteDetails = {
+      ride_id: preview.ride_id!,
+      expires_at: preview.departure_time ?? '',
+      max_uses: null,
+      use_count: 0,
+      inviter_name: preview.inviter_name ?? null,
+      invited_email: preview.invited_email ?? null,
+      ride_groups: {
+        departure_time: preview.departure_time ?? '',
+        event_id: preview.event_id ?? '',
+        capacity: preview.capacity ?? 0,
+        events: {
+          name: preview.event_name ?? '',
+          destination: preview.event_destination ?? '',
+        },
+      },
+    };
+
+    setInviteDetails(inviteWithDetails);
+    return inviteWithDetails;
   };
 
   const processInviteJoin = async () => {
@@ -143,98 +125,21 @@ const Onboarding = () => {
     try {
       setUploading(true); // Reuse uploading state for loading UI
 
-      // Step 1: Verify email match if invited_email is set
-      if (inviteDetails.invited_email) {
-        const normalizedInviteEmail = inviteDetails.invited_email.toLowerCase().trim();
-        const normalizedProfileEmail = profile.email?.toLowerCase().trim();
+      // All validation, joining, event-access grant and single-use accounting
+      // run server-side in the redeem_ride_invite RPC.
+      const result = await redeemInvite(inviteToken);
 
-        if (normalizedInviteEmail !== normalizedProfileEmail) {
-          toast.error(`This invite is for ${inviteDetails.invited_email}. Please sign in with that email.`);
-          setUploading(false);
-          return false;
-        }
-      }
-
-      // Step 2: Update profile FIRST (critical for RLS)
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .update({
-          is_invited_user: true,
-          invited_via_ride_id: inviteDetails.ride_id
-        })
-        .eq('id', profile.id);
-
-      if (profileError) {
-        toast.error("Failed to process invite");
-        setUploading(false);
+      if (!result.success) {
+        toast.error(inviteErrorMessage(result));
         return false;
       }
 
-      // Step 3: Check if user is already a member
-      const { data: existingMember } = await supabase
-        .from('ride_members')
-        .select('id')
-        .eq('ride_id', inviteDetails.ride_id)
-        .eq('user_id', profile.id)
-        .maybeSingle();
-
-      if (existingMember) {
+      if (result.reason === 'already_member') {
         toast.info("You're already a member of this ride");
-        navigate(`/rides/${inviteDetails.ride_id}`);
-        return true;
+      } else {
+        toast.success("Successfully joined the ride!");
       }
-
-      // Step 4: Check capacity
-      const { data: currentMembers } = await supabase
-        .from('ride_members')
-        .select('id')
-        .eq('ride_id', inviteDetails.ride_id);
-
-      const memberCount = currentMembers?.length || 0;
-      const capacity = inviteDetails.ride_groups?.capacity;
-
-      if (capacity && memberCount >= capacity) {
-        toast.error("This ride is at full capacity");
-        setUploading(false);
-        return false;
-      }
-
-      // Step 5: Insert into ride_members (now passes RLS)
-      const { error: joinError } = await supabase
-        .from('ride_members')
-        .insert({
-          ride_id: inviteDetails.ride_id,
-          user_id: profile.id,
-          status: 'joined',
-          role: null,
-          willing_to_pay: false
-        });
-
-      if (joinError) {
-        toast.error("Failed to join ride");
-        setUploading(false);
-        return false;
-      }
-
-      // Step 6: Grant event access
-      if (inviteDetails.ride_groups?.event_id) {
-        await supabase
-          .from('event_access')
-          .insert({
-            user_id: profile.id,
-            event_id: inviteDetails.ride_groups.event_id,
-            granted_via_ride_id: inviteDetails.ride_id
-          });
-      }
-
-      // Step 7: Increment invite use count
-      await supabase
-        .from('ride_invites')
-        .update({ use_count: inviteDetails.use_count + 1 })
-        .eq('invite_token', inviteToken);
-
-      toast.success("Successfully joined the ride!");
-      navigate(`/rides/${inviteDetails.ride_id}`);
+      navigate(`/rides/${result.ride_id ?? inviteDetails.ride_id}`);
       return true;
     } catch (error) {
       toast.error("Failed to process invite");

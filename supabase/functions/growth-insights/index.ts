@@ -1,10 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import Anthropic from 'npm:@anthropic-ai/sdk';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { corsHeaders as buildCors, isAllowedOrigin } from '../_shared/cors.ts';
 
 const SYSTEM_PROMPT = `You are a growth product manager analyzing funnel metrics for Berkeley Rideshare Hub, a ride-sharing coordination app for UC Berkeley Haas students. Users discover events, form ride groups to get there, chat to coordinate, complete rides, and split Uber costs via Venmo.
 
@@ -202,8 +198,18 @@ async function gatherMetrics(supabase: ReturnType<typeof createClient>): Promise
 }
 
 Deno.serve(async (req) => {
+  const origin = req.headers.get('origin');
+  const corsHeaders = buildCors(origin);
+
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
+  }
+
+  if (!isAllowedOrigin(origin)) {
+    return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
+      status: 403,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   try {

@@ -11,6 +11,7 @@ import { Check, MapPin, Wallet, ArrowRight, Info } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import campanileImage from "@/assets/campanile-bay.jpg";
 import { AboutSheet } from "@/components/AboutSheet";
+import { redeemInvite, inviteErrorMessage, getInvitePreview } from "@/lib/invites";
 
 
 const Auth = () => {
@@ -27,137 +28,21 @@ const Auth = () => {
   const [resetEmail, setResetEmail] = useState("");
   const [sendingReset, setSendingReset] = useState(false);
 
-  // Process invite for an already-authenticated, already-onboarded user
-  const processInviteForAuthenticatedUser = async (userId: string, token: string): Promise<string | null> => {
-    try {
-      // Validate invite
-      const { data: invite, error: inviteError } = await supabase
-        .from('ride_invites')
-        .select('ride_id, expires_at, max_uses, use_count, invited_email, inviter_name')
-        .eq('invite_token', token)
-        .single();
-
-      if (inviteError || !invite) {
-        toast.error("Invalid invite link");
-        return null;
-      }
-
-      if (new Date(invite.expires_at) < new Date()) {
-        toast.error("This invite link has expired");
-        return null;
-      }
-
-      if (invite.max_uses && invite.use_count >= invite.max_uses) {
-        toast.error("This invite link has been fully used");
-        return null;
-      }
-
-      // Get user profile
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('id, email')
-        .eq('id', userId)
-        .single();
-
-      if (!profile) return null;
-
-      // Check email match if specified
-      if (invite.invited_email) {
-        const normalizedInviteEmail = invite.invited_email.toLowerCase().trim();
-        const normalizedProfileEmail = profile.email?.toLowerCase().trim();
-        if (normalizedInviteEmail !== normalizedProfileEmail) {
-          toast.error(`This invite is for ${invite.invited_email}. Please sign in with that email.`);
-          return null;
-        }
-      }
-
-      // Check if already a member
-      const { data: existingMember } = await supabase
-        .from('ride_members')
-        .select('id')
-        .eq('ride_id', invite.ride_id)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (existingMember) {
+  // Process invite for an already-authenticated, already-onboarded user.
+  // All validation and single-use accounting happens server-side in the
+  // redeem_ride_invite RPC (see redeemInvite in @/lib/invites).
+  const processInviteForAuthenticatedUser = async (_userId: string, token: string): Promise<string | null> => {
+    const result = await redeemInvite(token);
+    if (result.success) {
+      if (result.reason === 'already_member') {
         toast.info("You're already a member of this ride");
-        return invite.ride_id;
+      } else {
+        toast.success("Successfully joined the ride!");
       }
-
-      // Get ride details for capacity check and event access
-      const { data: rideGroup } = await supabase
-        .from('ride_groups')
-        .select('capacity, departure_time, event_id')
-        .eq('id', invite.ride_id)
-        .single();
-
-      if (rideGroup && new Date(rideGroup.departure_time) < new Date()) {
-        toast.error("This ride has already departed");
-        return null;
-      }
-
-      // Check capacity
-      const { data: currentMembers } = await supabase
-        .from('ride_members')
-        .select('id')
-        .eq('ride_id', invite.ride_id);
-
-      const memberCount = currentMembers?.length || 0;
-      if (rideGroup?.capacity && memberCount >= rideGroup.capacity) {
-        toast.error("This ride is at full capacity");
-        return null;
-      }
-
-      // Update profile flags for invited (non-Berkeley) users
-      const isExternal = !profile.email?.toLowerCase().endsWith('@berkeley.edu');
-      if (isExternal) {
-        await supabase
-          .from('profiles')
-          .update({
-            is_invited_user: true,
-            invited_via_ride_id: invite.ride_id
-          })
-          .eq('id', userId);
-      }
-
-      // Join the ride
-      const { error: joinError } = await supabase
-        .from('ride_members')
-        .insert({
-          ride_id: invite.ride_id,
-          user_id: userId,
-          status: 'joined',
-          role: null,
-          willing_to_pay: false
-        });
-
-      if (joinError) {
-        toast.error("Failed to join ride");
-        return null;
-      }
-
-      // Grant event access
-      if (rideGroup?.event_id) {
-        await supabase
-          .from('event_access')
-          .insert({
-            user_id: userId,
-            event_id: rideGroup.event_id,
-            granted_via_ride_id: invite.ride_id
-          });
-      }
-
-      // Increment invite use count
-      await supabase
-        .from('ride_invites')
-        .update({ use_count: invite.use_count + 1 })
-        .eq('invite_token', token);
-
-      toast.success("Successfully joined the ride!");
-      return invite.ride_id;
-    } catch (error) {
-      return null;
+      return result.ride_id ?? null;
     }
+    toast.error(inviteErrorMessage(result));
+    return null;
   };
 
   // Smart routing helper
@@ -273,68 +158,38 @@ const Auth = () => {
   }, [navigate]);
 
   const validateInviteToken = async (token: string) => {
-    try {
-      // Step 1: Fetch just the invite record (no nested joins to avoid RLS issues)
-      const { data: inviteData, error } = await supabase
-        .from('ride_invites')
-        .select('ride_id, expires_at, max_uses, use_count, invited_email, inviter_name')
-        .eq('invite_token', token)
-        .single();
+    // Validation happens server-side via the get_invite_preview RPC; the
+    // ride_invites table is no longer client-readable.
+    const preview = await getInvitePreview(token);
 
-      if (error || !inviteData) {
-        toast.error("Invalid invite link");
-        return;
-      }
-
-      if (new Date(inviteData.expires_at) < new Date()) {
-        toast.error("This invite link has expired");
-        return;
-      }
-
-      if (inviteData.max_uses && inviteData.use_count >= inviteData.max_uses) {
-        toast.error("This invite link has reached its maximum uses");
-        return;
-      }
-
-      // Step 2: Optionally fetch ride_groups separately for display (light info only)
-      const { data: rideGroup } = await supabase
-        .from('ride_groups')
-        .select('id, travel_mode')
-        .eq('id', inviteData.ride_id)
-        .single();
-
-      // Step 3: Try to fetch event info, but don't fail if unavailable
-      let eventInfo = null;
-      if (rideGroup) {
-        const { data: rideWithEvent } = await supabase
-          .from('ride_groups')
-          .select('events(name, destination, city)')
-          .eq('id', inviteData.ride_id)
-          .single();
-        
-        eventInfo = rideWithEvent?.events;
-      }
-
-      // Combine the data for display
-      const combinedInviteData = {
-        ...inviteData,
-        ride_groups: rideGroup ? {
-          ...rideGroup,
-          events: eventInfo
-        } : null
-      };
-
-      setInviteRideId(inviteData.ride_id);
-      setInviteDetails(combinedInviteData);
-      
-      if (inviteData.invited_email) {
-        setEmail(inviteData.invited_email);
-      }
-      
-      toast.success("You've been invited to join a ride! Please sign in to continue.");
-    } catch (error) {
+    if (!preview) {
       toast.error("Failed to validate invite link");
+      return;
     }
+
+    if (!preview.valid) {
+      toast.error(inviteErrorMessage(preview));
+      return;
+    }
+
+    // Shape the preview into the structure the invite banner expects.
+    setInviteRideId(preview.ride_id ?? null);
+    setInviteDetails({
+      inviter_name: preview.inviter_name,
+      invited_email: preview.invited_email,
+      ride_groups: {
+        events: {
+          name: preview.event_name,
+          destination: preview.event_destination,
+        },
+      },
+    });
+
+    if (preview.invited_email) {
+      setEmail(preview.invited_email);
+    }
+
+    toast.success("You've been invited to join a ride! Please sign in to continue.");
   };
 
   const handleEmailSignUp = async (e: React.FormEvent) => {
