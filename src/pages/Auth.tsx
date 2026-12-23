@@ -7,11 +7,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Check, MapPin, Wallet, ArrowRight, Info } from "lucide-react";
+import { ArrowRight, Info } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import campanileImage from "@/assets/campanile-bay.jpg";
 import { AboutSheet } from "@/components/AboutSheet";
 import { redeemInvite, inviteErrorMessage, getInvitePreview } from "@/lib/invites";
+import { isBerkeleyEmail } from "@/lib/community";
 
 
 const Auth = () => {
@@ -53,10 +54,14 @@ const Auth = () => {
         return `/onboarding?invite=${inviteToken}`;
       }
 
+      // Guests only have their own rides. MembersOnly explains the rest.
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!isBerkeleyEmail(session?.user.email)) return '/my-rides';
+
       // 1. Check if onboarding is complete (has photo)
       const { data: profile } = await supabase
         .from('profiles')
-        .select('photo, email')
+        .select('photo')
         .eq('id', userId)
         .single();
 
@@ -64,28 +69,15 @@ const Auth = () => {
         return '/onboarding';
       }
 
-      const isBerkeleyUser = profile.email?.endsWith('@berkeley.edu');
+      // Students with a ride coming up go straight to it, the rest to events
+      const { data: upcomingRides } = await supabase
+        .from('ride_members')
+        .select('ride_id, ride_groups!inner(departure_time)')
+        .eq('user_id', userId)
+        .gte('ride_groups.departure_time', new Date().toISOString())
+        .limit(1);
 
-      if (isBerkeleyUser) {
-        // Berkeley users: check for upcoming rides, else go to events
-        const { data: upcomingRides } = await supabase
-          .from('ride_members')
-          .select(`
-            ride_id,
-            ride_groups!inner(
-              id,
-              departure_time
-            )
-          `)
-          .eq('user_id', userId)
-          .gte('ride_groups.departure_time', new Date().toISOString())
-          .limit(1);
-
-        return upcomingRides?.length ? '/my-rides' : '/events';
-      } else {
-        // External users: always go to My Rides
-        return '/my-rides';
-      }
+      return upcomingRides?.length ? '/my-rides' : '/events';
     } catch (error) {
       return '/my-rides'; // Safe fallback
     }
@@ -189,7 +181,6 @@ const Auth = () => {
       setEmail(preview.invited_email);
     }
 
-    toast.success("You've been invited to join a ride! Please sign in to continue.");
   };
 
   const handleEmailSignUp = async (e: React.FormEvent) => {
@@ -200,26 +191,30 @@ const Auth = () => {
       return;
     }
     
-    const isBerkeleyEmail = email.toLowerCase().endsWith('@berkeley.edu');
-    
-    if (isBerkeleyEmail && !program) {
+    const isBerkeley = isBerkeleyEmail(email.trim());
+
+    if (!isBerkeley && !inviteToken) {
+      toast.error("Sign-up is for berkeley.edu emails. Guests need an invite link from a rider.");
+      return;
+    }
+
+    if (isBerkeley && !program) {
       toast.error("Please enter your program");
       return;
     }
 
     try {
       setLoading(true);
-      const isBerkeleyEmail = email.toLowerCase().endsWith('@berkeley.edu');
-      
-      const { data, error } = await supabase.auth.signUp({
-        email,
+      const { error } = await supabase.auth.signUp({
+        email: email.trim(),
         password,
         options: {
-          emailRedirectTo: `${window.location.origin}/onboarding`,
+          // Keep the invite: the confirmation link opens a new page
+          emailRedirectTo: `${window.location.origin}/onboarding${inviteToken ? `?invite=${inviteToken}` : ''}`,
           data: {
             name,
             program: program || 'Not specified',
-            is_invited_user: !isBerkeleyEmail,
+            is_invited_user: !isBerkeley,
             invited_via_ride_id: inviteRideId
           }
         }
@@ -227,8 +222,6 @@ const Auth = () => {
 
       if (error) throw error;
 
-      // Note: invite use_count is now handled server-side via database trigger
-      
       toast.success("Verification email sent! Please check your inbox and verify your email before signing in.", {
         duration: 6000
       });
@@ -282,7 +275,6 @@ const Auth = () => {
           }
         }
         const route = await determinePostLoginRoute(user.id, urlToken);
-        toast.success("Signed in successfully!");
         navigate(route);
       }
     } catch (error) {
@@ -328,8 +320,9 @@ const Auth = () => {
         options: {
           redirectTo: redirectUrl,
           queryParams: {
-            access_type: 'offline',
-            prompt: 'consent'
+            prompt: 'select_account',
+            // Offer only berkeley.edu accounts, unless a guest is signing in
+            ...(!inviteToken && { hd: 'berkeley.edu' })
           }
         }
       });
@@ -354,17 +347,30 @@ const Auth = () => {
       {/* Dark overlay for readability */}
       <div className="absolute inset-0 bg-black/60" />
       
-      <div className="w-full max-w-md space-y-8 relative z-10">
+      <div className="w-full max-w-md space-y-6 relative z-10 py-6">
         <div className="text-center space-y-2">
           <h1 className="text-5xl font-bold text-white drop-shadow-lg">Berkeley Rides</h1>
-          <p className="text-xl text-white/90 drop-shadow-md">Share rides to off-campus events and destinations</p>
+          <p className="text-xl text-white/90 drop-shadow-md">Berkeley students share rides to off-campus events and split the fare</p>
         </div>
 
+        {!inviteToken && (
+          <a
+            href="/demo"
+            className="group flex items-center justify-between gap-4 rounded-xl bg-accent p-5 text-accent-foreground shadow-lg transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
+          >
+            <span>
+              <span className="block text-xl font-bold">Try the demo</span>
+              <span className="block text-sm">No account needed. The people are made up.</span>
+            </span>
+            <ArrowRight className="h-6 w-6 shrink-0 transition-transform group-hover:translate-x-1" aria-hidden="true" />
+          </a>
+        )}
+
         {inviteDetails && (
-          <Card className="bg-primary/5 border-primary">
+          <Card className="border-2 border-accent">
             <CardContent className="pt-6">
-              <p className="text-sm font-medium mb-2">🎉 You're invited!</p>
-              <p className="text-sm text-muted-foreground">
+              <p className="mb-1 text-lg font-semibold text-primary">You're invited</p>
+              <p>
                 <strong>{inviteDetails.inviter_name || 'A Berkeley student'}</strong> invited you to join their ride
                 {inviteDetails.ride_groups?.events?.destination && (
                   <> to <strong>{inviteDetails.ride_groups.events.destination}</strong></>
@@ -376,11 +382,11 @@ const Auth = () => {
 
         <Card>
           <CardHeader>
-            <CardTitle>Welcome to Berkeley Rides</CardTitle>
+            <CardTitle>{inviteToken ? "Sign in to join the ride" : "At Berkeley? See live rides"}</CardTitle>
             <CardDescription>
-              {inviteToken 
-                ? "You've been invited to join a ride! Sign in with Google to continue."
-                : "Berkeley students: Sign in with your Google account. New users will need to complete onboarding."}
+              {inviteToken
+                ? "Any Google account works. You will only see the ride you were invited to."
+                : "Sign in with your berkeley.edu Google account."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -417,18 +423,18 @@ const Auth = () => {
               <TabsContent value="signin" className="space-y-4">
                 <form onSubmit={handleEmailSignIn} className="space-y-4">
                   <div>
-                    <Label htmlFor="signin-email">Berkeley Email *</Label>
+                    <Label htmlFor="signin-email">Email</Label>
                     <Input
                       id="signin-email"
                       type="email"
-                      placeholder="you@berkeley.edu"
+                      placeholder={inviteToken ? "you@example.com" : "you@berkeley.edu"}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       required
                     />
                   </div>
                    <div>
-                     <Label htmlFor="signin-password">Password *</Label>
+                     <Label htmlFor="signin-password">Password</Label>
                      <Input
                        id="signin-password"
                        type="password"
@@ -453,11 +459,11 @@ const Auth = () => {
               <TabsContent value="signup" className="space-y-4">
                 <form onSubmit={handleEmailSignUp} className="space-y-4">
                   <div>
-                    <Label htmlFor="signup-name">Full Name *</Label>
+                    <Label htmlFor="signup-name">Full name</Label>
                     <Input
                       id="signup-name"
                       type="text"
-                      placeholder="John Doe"
+                      placeholder="Your name"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       required
@@ -465,12 +471,12 @@ const Auth = () => {
                   </div>
                    <div>
                      <Label htmlFor="signup-email">
-                       {inviteToken ? "Email *" : "Berkeley Email *"}
+                       {inviteToken ? "Email" : "Berkeley email"}
                      </Label>
                      <Input
                        id="signup-email"
                        type="email"
-                       placeholder={inviteToken ? "your@email.com" : "you@berkeley.edu"}
+                       placeholder={inviteToken ? "you@example.com" : "you@berkeley.edu"}
                        value={email}
                        onChange={(e) => setEmail(e.target.value)}
                        required
@@ -478,7 +484,7 @@ const Auth = () => {
                    </div>
                    {!inviteToken && (
                      <div>
-                       <Label htmlFor="signup-program">Program *</Label>
+                       <Label htmlFor="signup-program">Program</Label>
                        <Input
                          id="signup-program"
                          type="text"
@@ -490,7 +496,7 @@ const Auth = () => {
                      </div>
                    )}
                   <div>
-                    <Label htmlFor="signup-password">Password *</Label>
+                    <Label htmlFor="signup-password">Password</Label>
                     <Input
                       id="signup-password"
                       type="password"
@@ -506,30 +512,6 @@ const Auth = () => {
                 </form>
               </TabsContent>
             </Tabs>
-
-            <div className="space-y-3 pt-4 border-t">
-              <div className="flex items-start gap-3">
-                <Check className="w-5 h-5 text-primary mt-0.5" />
-                <div>
-                  <p className="font-medium text-sm">Trusted Community</p>
-                  <p className="text-xs text-muted-foreground">Only Berkeley.edu emails or Berkeley-invited people can access the app</p>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <MapPin className="w-5 h-5 text-primary mt-0.5" />
-                <div>
-                  <p className="font-medium text-sm">Coordinate Rides</p>
-                  <p className="text-xs text-muted-foreground">Share rides to off-campus events and popular destinations</p>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <Wallet className="w-5 h-5 text-primary mt-0.5" />
-                <div>
-                  <p className="font-medium text-sm">Affordable Travel</p>
-                  <p className="text-xs text-muted-foreground">Split costs and save money on transportation</p>
-                </div>
-              </div>
-            </div>
 
             {/* About Link */}
             <div className="pt-4 border-t flex justify-center">

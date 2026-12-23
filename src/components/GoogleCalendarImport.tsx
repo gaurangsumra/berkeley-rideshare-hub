@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Loader2, Calendar } from "lucide-react";
+import { parseCity } from "@/lib/events";
 
 interface GoogleEvent {
     summary?: string;
@@ -106,31 +107,14 @@ export const GoogleCalendarImport = ({ onEventsFetched }: GoogleCalendarImportPr
                     const startDate = new Date(item.start!.dateTime || item.start!.date!);
                     const location = item.location || "";
 
-                    // Simple city parsing logic (same as ImportCalendarDialog)
-                    let city = "";
-                    if (location) {
-                        const parts = location.split(',').map((s: string) => s.trim());
-                        if (parts.length >= 2) {
-                            const lastPart = parts[parts.length - 1];
-                            const isStateOrZip = /^[A-Z]{2}$|^\d{5}/.test(lastPart);
-                            if (isStateOrZip && parts.length >= 3) {
-                                city = parts[parts.length - 2];
-                            } else if (parts.length >= 2) {
-                                city = parts[1];
-                            }
-                        } else {
-                            city = parts[0];
-                        }
-                    }
-
                     return {
                         id: crypto.randomUUID(),
                         name: item.summary || "Untitled Event",
                         dateTime: startDate,
                         destination: location,
-                        city: city,
+                        city: parseCity(location),
                         description: item.description || "",
-                        selected: true,
+                        selected: false,
                     };
                 });
 
@@ -151,8 +135,7 @@ export const GoogleCalendarImport = ({ onEventsFetched }: GoogleCalendarImportPr
             <div className="text-center space-y-2 max-w-md">
                 <h3 className="text-lg font-semibold">Import from Google Calendar</h3>
                 <p className="text-sm text-muted-foreground">
-                    Connect your Google Calendar to automatically find events and rides.
-                    We'll fetch your events for the next 30 days.
+                    We read the next 30 days. Nothing is added until you tick it.
                 </p>
             </div>
 

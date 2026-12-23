@@ -1095,6 +1095,7 @@ export type Database = {
       | "attendance_survey"
       | "attendance_survey_reminder"
       | "ride_invite"
+      | "ride_cancelled"
       survey_status: "pending" | "in_progress" | "completed" | "expired"
     }
     CompositeTypes: {
@@ -1239,6 +1240,7 @@ export const Constants = {
         "attendance_survey",
         "attendance_survey_reminder",
         "ride_invite",
+        "ride_cancelled",
       ],
       survey_status: ["pending", "in_progress", "completed", "expired"],
     },

@@ -1,7 +1,7 @@
 import { Link, useLocation } from "react-router-dom";
 import { Calendar, Car, User, Info, Shield } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useUserAuthorization } from "@/hooks/useUserAuthorization";
+import { useMember } from "@/components/MembersOnly";
 import { useUserRole } from "@/hooks/useUserRole";
 import { NotificationBell } from "@/components/NotificationBell";
 import { AboutSheet } from "@/components/AboutSheet";
@@ -9,10 +9,10 @@ import { Button } from "@/components/ui/button";
 
 export const Navigation = () => {
   const location = useLocation();
-  const { isBerkeleyUser } = useUserAuthorization();
+  const { isBerkeley } = useMember();
   const { isAdmin } = useUserRole();
 
-  const baseLinks = isBerkeleyUser
+  const baseLinks = isBerkeley
     ? [
         { href: "/events", icon: Calendar, label: "Events" },
         { href: "/my-rides", icon: Car, label: "My Rides" },
@@ -30,7 +30,7 @@ export const Navigation = () => {
   return (
     <>
       {/* Top right icons */}
-      <div className="fixed top-4 right-4 z-50 flex items-center gap-2">
+      <div className="absolute right-4 top-[calc(1rem+var(--top-bar,0px))] z-30 flex items-center gap-2">
         <AboutSheet
           trigger={
             <Button variant="ghost" size="icon" className="rounded-full" aria-label="About Berkeley Rides">

@@ -3,38 +3,19 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { cn } from "@/lib/utils";
+import { emailRiders, type Ride } from "@/lib/rides";
+import { cn, errorMessage } from "@/lib/utils";
 import { format } from "date-fns";
 import { CalendarIcon, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 
-interface RideGroup {
-  id: string;
-  departure_time: string;
-  travel_mode: string;
-  meeting_point: string | null;
-  capacity: number;
-  min_capacity: number;
-  created_by: string;
-  event_id: string;
-}
-
-interface Event {
-  id: string;
-  name: string;
-  destination: string;
-  city: string;
-}
-
 interface EditRideDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  ride: RideGroup;
-  event: Event;
+  ride: Ride;
   currentMemberCount: number;
   onRideUpdated: () => void;
 }
@@ -43,7 +24,6 @@ export const EditRideDialog = ({
   open,
   onOpenChange,
   ride,
-  event,
   currentMemberCount,
   onRideUpdated,
 }: EditRideDialogProps) => {
@@ -99,8 +79,7 @@ export const EditRideDialog = ({
     setLoading(true);
 
     try {
-      // Update the ride group
-      const { error: updateError } = await supabase
+      const { data: updated, error } = await supabase
         .from('ride_groups')
         .update({
           departure_time: dateTime.toISOString(),
@@ -108,54 +87,18 @@ export const EditRideDialog = ({
           capacity,
           min_capacity: minCapacity,
         })
-        .eq('id', ride.id);
+        .eq('id', ride.id)
+        .select('id');
+      if (error) throw error;
+      if (updated.length === 0) throw new Error("Only the person who offered this ride can edit it");
 
-      if (updateError) throw updateError;
+      emailRiders(ride.id, { type: 'ride_updated' });
 
-      // Get all ride members to notify them
-      const { data: members } = await supabase
-        .from('ride_members')
-        .select('user_id')
-        .eq('ride_id', ride.id)
-        .eq('status', 'joined');
-
-      if (members && members.length > 0) {
-        // Get current user info
-        const { data: { user } } = await supabase.auth.getUser();
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('name')
-          .eq('id', user?.id)
-          .single();
-
-        // Send email notifications
-        const memberIds = members.map(m => m.user_id);
-        const { data: memberEmails } = await supabase
-          .from('profiles')
-          .select('email')
-          .in('id', memberIds.filter(id => id !== user?.id));
-
-        if (memberEmails && memberEmails.length > 0) {
-          await supabase.functions.invoke('send-ride-notification', {
-            body: {
-              type: 'ride_updated',
-              rideId: ride.id,
-              recipientEmails: memberEmails.map(m => m.email),
-              actorName: profile?.name || 'The organizer',
-              eventName: event.name,
-              departureTime: dateTime.toISOString(),
-              meetingPoint: meetingPoint.trim() || undefined,
-              capacity,
-            }
-          });
-        }
-      }
-
-      toast.success("Ride updated successfully!");
+      toast.success("Ride updated");
       onOpenChange(false);
       onRideUpdated();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to update ride");
+      toast.error(errorMessage(error, "Could not update the ride"));
     } finally {
       setLoading(false);
     }
@@ -165,23 +108,13 @@ export const EditRideDialog = ({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Edit Ride Details</DialogTitle>
+          <DialogTitle>Edit ride</DialogTitle>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <Label>Travel Mode (Read-only)</Label>
-            <Badge variant={ride.travel_mode.includes('Rideshare') ? 'default' : 'secondary'}>
-              {ride.travel_mode.includes('Rideshare') ? 'Rideshare (Uber/Lyft)' : 'Carpool (Student Driver)'}
-            </Badge>
-            <p className="text-xs text-muted-foreground">
-              Travel mode cannot be changed after creation
-            </p>
-          </div>
-
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Departure Date</Label>
+              <Label>Departure date</Label>
               <Popover>
                 <PopoverTrigger asChild>
                   <Button
@@ -208,7 +141,7 @@ export const EditRideDialog = ({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="time">Departure Time</Label>
+              <Label htmlFor="time">Departure time</Label>
               <Input
                 id="time"
                 type="time"
@@ -220,21 +153,21 @@ export const EditRideDialog = ({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="meetingPoint">Meeting Point</Label>
+            <Label htmlFor="meetingPoint">Meeting point</Label>
             <Input
               id="meetingPoint"
               value={meetingPoint}
               onChange={(e) => setMeetingPoint(e.target.value)}
-              placeholder="e.g., North Gate, Campanile"
+              placeholder="e.g. Haas Courtyard"
             />
             <p className="text-xs text-muted-foreground">
-              Members can also vote on meeting points
+              The next vote from the group replaces this
             </p>
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="capacity">Max Capacity</Label>
+              <Label htmlFor="capacity">Seats, driver included</Label>
               <Input
                 id="capacity"
                 type="number"
@@ -244,12 +177,12 @@ export const EditRideDialog = ({
                 required
               />
               <p className="text-xs text-muted-foreground">
-                Current members: {currentMemberCount}
+                {currentMemberCount} taken
               </p>
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="minCapacity">Min Capacity</Label>
+              <Label htmlFor="minCapacity">Fewest people to go</Label>
               <Input
                 id="minCapacity"
                 type="number"
@@ -273,7 +206,7 @@ export const EditRideDialog = ({
             </Button>
             <Button type="submit" disabled={loading}>
               {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Update Ride
+              Save
             </Button>
           </div>
         </form>

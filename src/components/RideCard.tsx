@@ -1,84 +1,47 @@
-import { useNavigate } from "react-router-dom";
-import { Card, CardContent } from "@/components/ui/card";
-import { Calendar, MapPin, Clock, Car } from "lucide-react";
+import { Link } from "react-router-dom";
 import { format } from "date-fns";
+import { Calendar, Car, MapPin, User } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { formatPlace } from "@/lib/events";
+import { isCarpool, type MyRide } from "@/lib/rides";
 
-interface Ride {
-  id: string;
-  event_id: string;
-  departure_time: string;
-  travel_mode: string;
-  meeting_point: string | null;
-  driver?: {
-    name: string;
-    photo: string | null;
-  };
-  events: {
-    name: string;
-    destination: string;
-    city: string;
-    date_time: string;
-  };
-}
+export const RideCard = ({ ride }: { ride: MyRide }) => (
+  <Card className="relative transition-colors focus-within:border-accent hover:border-accent">
+    <CardContent className="p-6">
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <h3 className="text-xl font-semibold text-primary">
+          <Link to={`/rides/${ride.id}`} className="outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:underline">
+            {ride.events.name}
+          </Link>
+        </h3>
+        <Badge variant={isCarpool(ride) ? "secondary" : "default"} className="shrink-0">
+          {isCarpool(ride) ? "Carpool" : "Uber or Lyft"}
+        </Badge>
+      </div>
 
-interface RideCardProps {
-  ride: Ride;
-}
-
-export const RideCard = ({ ride }: RideCardProps) => {
-  const navigate = useNavigate();
-  const isCarpool = ride.travel_mode === 'Carpool (Student Driver)';
-
-  // Safety check - shouldn't happen with proper filtering but good to be defensive
-  if (!ride.events) {
-    return null;
-  }
-
-  return (
-    <Card 
-      className="cursor-pointer hover:border-accent transition-colors"
-      onClick={() => navigate(`/events/${ride.event_id}`)}
-    >
-      <CardContent className="p-6">
-        <div className="flex items-start justify-between mb-3">
-          <h3 className="text-xl font-semibold text-primary">{ride.events.name}</h3>
-          <Badge variant={ride.travel_mode.includes('Rideshare') ? 'default' : 'secondary'}>
-            {isCarpool ? 'Carpool' : 'Rideshare'}
-          </Badge>
-        </div>
-        
-        {isCarpool && ride.driver && (
-          <div className="mb-3 p-2 bg-accent/10 rounded-md">
-            <p className="text-xs text-muted-foreground mb-1">Driver</p>
-            <p className="text-sm font-medium">{ride.driver.name}</p>
-          </div>
+      <div className="space-y-2 text-sm text-muted-foreground">
+        <p className="flex items-center gap-2">
+          <Calendar className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {format(new Date(ride.departure_time), "EEEE, MMM d 'at' h:mm a")}
+        </p>
+        <p className="flex items-center gap-2">
+          <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {formatPlace(ride.events.destination, ride.events.city) ?? "Location on Campus Groups"}
+        </p>
+        {ride.driver && (
+          <p className="flex items-center gap-2">
+            <User className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {ride.driver} is driving
+          </p>
         )}
-        
-        <div className="space-y-2 text-sm">
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Calendar className="w-4 h-4" />
-            <span>{format(new Date(ride.events.date_time), 'EEEE, MMM d')}</span>
-          </div>
-          
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Clock className="w-4 h-4" />
-            <span>Departs at {format(new Date(ride.departure_time), 'h:mm a')}</span>
-          </div>
-          
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <MapPin className="w-4 h-4" />
-            <span>{ride.events.destination}, {ride.events.city}</span>
-          </div>
-
-          {ride.meeting_point && (
-            <div className="flex items-center gap-2 text-primary font-medium">
-              <Car className="w-4 h-4" />
-              <span>Meeting at: {ride.meeting_point}</span>
-            </div>
-          )}
-        </div>
-      </CardContent>
-    </Card>
-  );
-};
+        {ride.meeting_point && (
+          <p className="flex items-center gap-2 font-medium text-primary">
+            <Car className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Meet at {ride.meeting_point}
+          </p>
+        )}
+      </div>
+    </CardContent>
+  </Card>
+);

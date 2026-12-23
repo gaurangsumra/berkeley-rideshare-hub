@@ -11,11 +11,14 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Upload, Calendar, Loader2 } from "lucide-react";
 import { format } from "date-fns";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GoogleCalendarImport, ParsedEvent } from "./GoogleCalendarImport";
+import { parseCity } from "@/lib/events";
+import { errorMessage } from "@/lib/utils";
 
 interface ImportCalendarDialogProps {
   open: boolean;
@@ -23,25 +26,6 @@ interface ImportCalendarDialogProps {
   onEventsImported: () => void;
   defaultTab?: 'file' | 'google';
 }
-
-const parseCity = (locationString: string): string => {
-  if (!locationString) return "";
-
-  const parts = locationString.split(',').map(s => s.trim());
-
-  if (parts.length >= 2) {
-    const lastPart = parts[parts.length - 1];
-    const isStateOrZip = /^[A-Z]{2}$|^\d{5}/.test(lastPart);
-
-    if (isStateOrZip && parts.length >= 3) {
-      return parts[parts.length - 2];
-    } else if (parts.length >= 2) {
-      return parts[1];
-    }
-  }
-
-  return parts[0] || "";
-};
 
 export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, defaultTab = 'file' }: ImportCalendarDialogProps) {
   const [parsedEvents, setParsedEvents] = useState<ParsedEvent[]>([]);
@@ -108,7 +92,7 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
               destination: location,
               city: parsedCity,
               description: event.description || "",
-              selected: true,
+              selected: false,
             };
           } catch (err) {
             return null;
@@ -120,8 +104,6 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
 
       if (parsed.length === 0) {
         toast.info("No events found in the next 30 days");
-      } else {
-        toast.success(`Found ${parsed.length} event(s) in the next 30 days`);
       }
     } catch (error) {
       toast.error("Failed to parse calendar file. Please check the file format.");
@@ -178,7 +160,7 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
 
     const missingCity = selectedEvents.some(e => !e.city.trim());
     if (missingCity) {
-      toast.error("Please enter a city for all selected events");
+      toast.error("Add a city to each event you ticked");
       return;
     }
 
@@ -237,7 +219,6 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
               date_time: event.dateTime.toISOString(),
               destination: event.destination || event.city,
               city: event.city,
-              description: event.description || null,
               created_by: session.user.id,
             })
             .select('id')
@@ -257,12 +238,13 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
         }
       }
 
-      toast.success(`Imported ${importedCount} new events and linked ${linkedCount} existing events!`);
+      const total = importedCount + linkedCount;
+      toast.success(total === 1 ? "1 event added" : `${total} events added`);
       setParsedEvents([]);
       onOpenChange(false);
       onEventsImported();
     } catch (error) {
-      toast.error((error as Error).message || "Failed to import events");
+      toast.error(errorMessage(error, "Could not import these events"));
     } finally {
       setImporting(false);
     }
@@ -272,11 +254,11 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Import Calendar Events</DialogTitle>
+          <DialogTitle>Import from your calendar</DialogTitle>
           <DialogDescription>
-            Upload an .ics file to import your events
+            Pick the events you want to share a ride to. Every Berkeley student here can see the ones you add.
           </DialogDescription>
         </DialogHeader>
 
@@ -333,61 +315,40 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
             </Tabs>
           ) : (
             <div className="space-y-4">
-              <div className="rounded-lg border">
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead className="border-b bg-muted/50">
-                      <tr>
-                        <th className="w-12 p-3"></th>
-                        <th className="text-left p-3 font-medium">Event Name</th>
-                        <th className="text-left p-3 font-medium">Date & Time</th>
-                        <th className="text-left p-3 font-medium">Location</th>
-                        <th className="text-left p-3 font-medium">City</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {parsedEvents.map((event) => (
-                        <tr key={event.id} className="border-b last:border-0 hover:bg-muted/30">
-                          <td className="p-3">
-                            <Checkbox
-                              checked={event.selected}
-                              onCheckedChange={() => toggleEventSelection(event.id)}
-                            />
-                          </td>
-                          <td className="p-3">
-                            <div className="font-medium">{event.name}</div>
-                          </td>
-                          <td className="p-3">
-                            <div className="text-sm">
-                              {format(event.dateTime, "MMM d, yyyy")}
-                              <br />
-                              {format(event.dateTime, "h:mm a")}
-                            </div>
-                          </td>
-                          <td className="p-3">
-                            <div className="text-sm max-w-xs truncate">
-                              {event.destination || "-"}
-                            </div>
-                          </td>
-                          <td className="p-3">
-                            <Input
-                              value={event.city}
-                              onChange={(e) => updateEventCity(event.id, e.target.value)}
-                              placeholder="Enter city"
-                              className="w-full min-w-[150px]"
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <ul className="space-y-2">
+                {parsedEvents.map((event) => (
+                  <li key={event.id} className="rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
+                    <label className="flex cursor-pointer items-start gap-3">
+                      <Checkbox
+                        className="mt-1"
+                        checked={event.selected}
+                        onCheckedChange={() => toggleEventSelection(event.id)}
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-medium">{event.name}</span>
+                        <span className="block text-sm text-muted-foreground">
+                          {format(event.dateTime, "EEE, MMM d 'at' h:mm a")}
+                          {event.destination && `, ${event.destination}`}
+                        </span>
+                      </span>
+                    </label>
+                    {event.selected && (
+                      <div className="ml-7 mt-3">
+                        <Label htmlFor={`city-${event.id}`}>City</Label>
+                        <Input
+                          id={`city-${event.id}`}
+                          value={event.city}
+                          onChange={(e) => updateEventCity(event.id, e.target.value)}
+                          placeholder="Where is it?"
+                          className="mt-1 max-w-xs"
+                        />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
 
-              <div className="flex items-center justify-between pt-4">
-                <div className="text-sm text-muted-foreground">
-                  {selectedCount} event(s) selected
-                </div>
+              <div className="flex justify-end pt-2">
                 <div className="flex gap-2">
                   <Button
                     variant="outline"
@@ -406,10 +367,10 @@ export function ImportCalendarDialog({ open, onOpenChange, onEventsImported, def
                     {importing ? (
                       <>
                         <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        Importing...
+                        Adding...
                       </>
                     ) : (
-                      `Import ${selectedCount} Event(s)`
+                      `Add ${selectedCount || ""} ${selectedCount === 1 ? "event" : "events"}`
                     )}
                   </Button>
                 </div>

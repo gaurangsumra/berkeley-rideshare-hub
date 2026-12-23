@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
+import { isDemoMode } from "@/demo/mode";
 import { Loader2 } from "lucide-react";
 
 const feedbackSchema = z.object({
@@ -61,8 +62,8 @@ export const FeedbackForm = ({ rideId, defaultEmail }: FeedbackFormProps) => {
       if (error) throw error;
 
       toast({
-        title: "Feedback submitted",
-        description: "Thank you for your feedback! We'll review it soon.",
+        title: isDemoMode() ? "Saved in the demo" : "Feedback submitted",
+        description: isDemoMode() ? "You'll find it under Admin, Feedback. Nobody else receives it." : "Thank you for your feedback! We'll review it soon.",
       });
 
       form.reset({

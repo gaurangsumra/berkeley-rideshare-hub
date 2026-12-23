@@ -55,18 +55,8 @@ export const RatingBadge = ({ userId, size = "small", showLabel = false }: Ratin
     }
   };
 
-  if (loading) {
-    return size === "small" ? (
-      <span className="text-xs text-muted-foreground">...</span>
-    ) : null;
-  }
-
   if (rating === null) {
-    return (
-      <span className={`${size === "small" ? "text-xs" : "text-sm"} text-muted-foreground`}>
-        N/A
-      </span>
-    );
+    return size === "large" && !loading ? <span className="text-sm text-muted-foreground">No ratings yet</span> : null;
   }
 
   const iconSize = size === "small" ? "h-3 w-3" : "h-4 w-4";

@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import { emailRiders } from "@/lib/rides";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Send } from "lucide-react";
-import { format } from "date-fns";
+import { format, isToday } from "date-fns";
 
 interface Message {
   id: string;
@@ -57,10 +58,7 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
             table: 'ride_group_messages',
             filter: `ride_id=eq.${rideId}`,
           },
-          (payload) => {
-            fetchMessages();
-            scrollToBottom();
-          }
+          () => fetchMessages()
         )
         .subscribe();
 
@@ -79,14 +77,11 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
       .from('ride_group_messages')
       .select('id, message, created_at, user_id')
       .eq('ride_id', rideId)
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })
       .limit(100);
 
-    if (error) {
-      return;
-    }
-
-    if (!data) return;
+    if (error) return;
+    data.reverse(); // newest 100, oldest first
 
     // Fetch profile data for each unique user
     const userIds = [...new Set(data.map(m => m.user_id))];
@@ -115,7 +110,7 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
         user_id: session.user.id,
         ride_id: rideId,
         last_read_at: new Date().toISOString(),
-      });
+      }, { onConflict: 'ride_id,user_id' });
   };
 
   const handleSend = async () => {
@@ -144,64 +139,10 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
       toast({ title: "Failed to send message", variant: "destructive" });
     } else {
       setNewMessage("");
-      
-      // Send email notifications to all members except sender
-      try {
-        const { data: members } = await supabase
-          .from('ride_members')
-          .select('user_id, profiles(email, name)')
-          .eq('ride_id', rideId)
-          .neq('user_id', session.user.id);
-
-        if (members && members.length > 0) {
-          const recipientEmails = members
-            .map(m => m.profiles?.email)
-            .filter(Boolean) as string[];
-
-          if (recipientEmails.length > 0) {
-            const { data: senderProfile } = await supabase
-              .from('profiles')
-              .select('name')
-              .eq('id', session.user.id)
-              .single();
-
-            const { data, error: invokeError } = await supabase.functions.invoke('send-ride-notification', {
-              body: {
-                type: 'new_chat_message',
-                rideId: rideId,
-                recipientEmails: recipientEmails,
-                actorName: senderProfile?.name || 'Someone',
-                messagePreview: messageText.substring(0, 50) + (messageText.length > 50 ? '...' : ''),
-                messageId: insertedMessage?.id,
-              }
-            });
-
-            if (invokeError) {
-              toast({
-                title: "Message sent but notifications failed",
-                description: "Your message was sent but email notifications couldn't be delivered.",
-                variant: "destructive"
-              });
-            } else if (data) {
-              if (data.failed > 0) {
-                toast({
-                  title: "Partial notification failure",
-                  description: `${data.sent} notifications sent, ${data.failed} failed.`,
-                  variant: "destructive"
-                });
-              }
-            }
-          }
-        }
-      } catch (emailError) {
-        toast({
-          title: "Notification error",
-          description: "Your message was sent but we couldn't send email notifications.",
-          variant: "destructive"
-        });
-      }
+      fetchMessages();
+      emailRiders(rideId, { type: 'new_chat_message', messageId: insertedMessage.id });
     }
-    
+
     setLoading(false);
   };
 
@@ -216,7 +157,7 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full sm:max-w-md flex flex-col p-0">
         <SheetHeader className="p-6 pb-4 border-b">
-          <SheetTitle>Ride Group Chat</SheetTitle>
+          <SheetTitle>Group chat</SheetTitle>
           <p className="text-sm text-muted-foreground">{rideName}</p>
         </SheetHeader>
 
@@ -244,7 +185,7 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
                     <div className="flex items-center gap-2 mb-1">
                       <span className="text-sm font-medium">{msg.profiles?.name || 'Unknown'}</span>
                       <span className="text-xs text-muted-foreground">
-                        {format(new Date(msg.created_at), 'h:mm a')}
+                        {format(new Date(msg.created_at), isToday(new Date(msg.created_at)) ? 'h:mm a' : 'EEE, MMM d, h:mm a')}
                       </span>
                     </div>
                     <div
@@ -271,6 +212,7 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
               onChange={(e) => setNewMessage(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Type a message..."
+              aria-label="Message"
               className="resize-none"
               rows={2}
               maxLength={500}
@@ -280,6 +222,7 @@ export const RideGroupChat = ({ open, onOpenChange, rideId, rideName }: RideGrou
               disabled={!newMessage.trim() || loading}
               size="icon"
               className="self-end"
+              aria-label="Send message"
             >
               <Send className="h-4 w-4" />
             </Button>

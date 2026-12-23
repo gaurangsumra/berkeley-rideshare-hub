@@ -43,7 +43,7 @@ const Admin = () => {
     <div className="min-h-screen bg-background pb-24">
       <Navigation />
 
-      <div className="container mx-auto px-4 py-6 max-w-7xl">
+      <div className="container mx-auto max-w-7xl px-4 pb-6 pt-16">
         <Card className="mb-6 bg-gradient-to-br from-primary/10 to-accent/10">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-2xl">
@@ -51,7 +51,7 @@ const Admin = () => {
               Admin Dashboard
             </CardTitle>
             <CardDescription>
-              Comprehensive platform management and analytics
+              Who uses the site, how rides fill up, and who paid whom
             </CardDescription>
           </CardHeader>
         </Card>

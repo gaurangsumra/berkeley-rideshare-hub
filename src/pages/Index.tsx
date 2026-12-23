@@ -6,17 +6,25 @@ const Index = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    let handled = false;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
-        if (!handled) {
-          handled = true;
-          navigate(session ? "/events" : "/auth");
-        }
-      }
-    );
+    let settled = false;
+    const go = (path: string) => {
+      if (settled) return;
+      settled = true;
+      navigate(path, { replace: true });
+    };
 
-    return () => subscription.unsubscribe();
+    supabase.auth.getSession().then(
+      ({ data: { session } }) => go(session ? "/events" : "/auth"),
+      () => go("/auth")
+    );
+    // With an expired session and an unreachable backend, getSession() retries
+    // for half a minute. Nobody waits that long on a landing page.
+    const giveUp = window.setTimeout(() => go("/auth"), 4000);
+
+    return () => {
+      settled = true;
+      window.clearTimeout(giveUp);
+    };
   }, [navigate]);
 
   return (
