@@ -18,11 +18,9 @@ verify_jwt = true
 [functions.send-ride-notification]
 verify_jwt = true
 
-[functions.send-attendance-survey]
-verify_jwt = false
+[functions.growth-insights]
+verify_jwt = true
 
-[functions.process-attendance-consensus]
-verify_jwt = false
 [functions.google-oauth-callback]
 enabled = true
 verify_jwt = true

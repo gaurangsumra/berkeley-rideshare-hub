@@ -24,16 +24,21 @@ const FRONTEND_ORIGIN = (() => {
   }
 })();
 
-const DEFAULT_ORIGINS = [
-  'http://localhost:5173',
-  'http://localhost:8080',
-  'https://rizftvjircbgfsamrvdf.lovable.app',
-];
+const SITE = 'https://berkeleyrides.netlify.app';
+const DEFAULT_ORIGINS = ['http://localhost:5173', 'http://localhost:8080'];
 
 const ALLOWED = [
+  SITE,
   ...(ENV_ORIGINS.length ? ENV_ORIGINS : DEFAULT_ORIGINS),
   ...(FRONTEND_ORIGIN ? [FRONTEND_ORIGIN] : []),
 ];
+
+/** Where links in emails and invites should lead: the site the request came
+ *  from. It answered a moment ago, which a configured address may not. */
+export function siteFor(req: Request): string {
+  const origin = req.headers.get('origin');
+  return origin && ALLOWED.includes(origin) ? origin : FRONTEND_ORIGIN ?? SITE;
+}
 
 export function corsHeaders(origin: string | null): Record<string, string> {
   // Echo the caller's origin when allow-listed; otherwise fall back to the
