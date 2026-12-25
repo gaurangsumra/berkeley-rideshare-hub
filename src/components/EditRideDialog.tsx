@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { emailRiders, type Ride } from "@/lib/rides";
+import { emailRiders, isCarpool, type Ride } from "@/lib/rides";
 import { cn, errorMessage } from "@/lib/utils";
 import { format } from "date-fns";
 import { CalendarIcon, Loader2 } from "lucide-react";
@@ -167,7 +167,7 @@ export const EditRideDialog = ({
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="capacity">Seats, driver included</Label>
+              <Label htmlFor="capacity">{isCarpool(ride) ? "Seats, driver included" : "Seats, including you"}</Label>
               <Input
                 id="capacity"
                 type="number"
