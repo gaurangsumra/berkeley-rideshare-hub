@@ -177,7 +177,7 @@ const EventDetail = () => {
             <AlertDialogTitle>Delete {event.name}?</AlertDialogTitle>
             <AlertDialogDescription>
               {rides.length > 0
-                ? `This also cancels ${rides.length === 1 ? "its ride" : `its ${rides.length} rides`} and tells the people in them. It cannot be undone.`
+                ? `This also cancels ${rides.length === 1 ? "its ride and tells the people in it" : `its ${rides.length} rides and tells the people in them`}. It cannot be undone.`
                 : "This cannot be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
