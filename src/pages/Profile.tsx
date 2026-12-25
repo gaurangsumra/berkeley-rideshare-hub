@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useMember } from "@/components/MembersOnly";
 import { Navigation } from "@/components/Navigation";
 import { toast } from "sonner";
 import { LogOut, User, Upload, X, Star } from "lucide-react";
@@ -28,6 +29,7 @@ interface RideStats {
 
 const Profile = () => {
   const navigate = useNavigate();
+  const { userId } = useMember();
   const [loading, setLoading] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [program, setProgram] = useState("");
@@ -40,27 +42,8 @@ const Profile = () => {
   const [weightedRating, setWeightedRating] = useState<number | null>(null);
 
   useEffect(() => {
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      if (!session) {
-        navigate("/auth");
-        return;
-      }
-
-      // Check if user has completed onboarding
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('photo')
-        .eq('id', session.user.id)
-        .single();
-
-      if (!profileData?.photo) {
-        navigate("/onboarding");
-        return;
-      }
-
-      fetchProfile(session.user.id);
-    });
-  }, [navigate]);
+    fetchProfile(userId);
+  }, [userId]);
 
   const fetchProfile = async (userId: string) => {
     try {

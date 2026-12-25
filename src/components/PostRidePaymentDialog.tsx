@@ -13,23 +13,19 @@ import { Label } from "@/components/ui/label";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "sonner";
 import { Loader2, DollarSign, Users } from "lucide-react";
+import { emailRiders, initials, money, tellRiders, type Rider } from "@/lib/rides";
+import { errorMessage } from "@/lib/utils";
 import { VenmoUsernameDialog } from "./VenmoUsernameDialog";
-
-interface Profile {
-  id: string;
-  name: string;
-  photo: string | null;
-  program: string;
-}
 
 interface PostRidePaymentDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   rideId: string;
-  members: Profile[];
+  members: Pick<Rider, "id" | "name" | "photo">[];
   currentUserId: string;
   travelMode: string;
   eventName: string;
+  onRecorded?: () => void;
 }
 
 export const PostRidePaymentDialog = ({
@@ -40,6 +36,7 @@ export const PostRidePaymentDialog = ({
   currentUserId,
   travelMode,
   eventName,
+  onRecorded,
 }: PostRidePaymentDialogProps) => {
   const [amount, setAmount] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -50,6 +47,8 @@ export const PostRidePaymentDialog = ({
 
   useEffect(() => {
     if (open) {
+      setAmount("");
+      setStep('venmo-check');
       checkVenmoUsername();
     }
   }, [open, currentUserId]);
@@ -134,39 +133,51 @@ export const PostRidePaymentDialog = ({
         if (remindersError) throw remindersError;
       }
 
-      toast.success('Payment amount recorded!');
+      const me = members.find((m) => m.id === currentUserId)?.name ?? "A rider";
+      await tellRiders(rideId, currentUserId, {
+        type: 'payment_amount_entered',
+        title: 'Your share of the ride',
+        message: `${me} paid ${money(parsedAmount)} for ${eventName}. Your share is ${money(split)}.`,
+      });
+      emailRiders(rideId, { type: 'payment_request' });
+
       setStep('show-split');
+      onRecorded?.();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to record payment');
+      toast.error(errorMessage(error, 'Could not save the amount'));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const costLabel = travelMode.includes('Rideshare') ? 'Uber/Lyft Cost' : 'Gas Cost';
-  const costDescription = travelMode.includes('Rideshare') 
-    ? 'Enter the total Uber/Lyft fare you paid'
-    : 'Enter the estimated gas cost for this trip';
+  const isRideshare = travelMode.includes('Rideshare');
 
   return (
     <>
       <Dialog open={open && !showVenmoDialog} onOpenChange={onOpenChange}>
         <DialogContent className="max-w-md">
+          {step === 'venmo-check' && (
+            <DialogHeader>
+              <DialogTitle>One moment...</DialogTitle>
+              <DialogDescription>Loading your profile</DialogDescription>
+            </DialogHeader>
+          )}
+
           {step === 'enter-amount' && (
             <>
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
                   <DollarSign className="h-5 w-5 text-primary" />
-                  Enter Total {costLabel}
+                  {isRideshare ? "What did the ride cost?" : "What did the gas cost?"}
                 </DialogTitle>
                 <DialogDescription>
-                  {costDescription} for the ride to {eventName}
+                  Enter what you paid in total. It's split evenly between {members.length} people, you included.
                 </DialogDescription>
               </DialogHeader>
 
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <Label htmlFor="amount">Total Amount ($)</Label>
+                  <Label htmlFor="amount">Total ($)</Label>
                   <Input
                     id="amount"
                     type="number"
@@ -187,10 +198,10 @@ export const PostRidePaymentDialog = ({
                   {submitting ? (
                     <>
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Processing...
+                      Saving...
                     </>
                   ) : (
-                    'Calculate Split'
+                    'Split it'
                   )}
                 </Button>
               </div>
@@ -202,21 +213,21 @@ export const PostRidePaymentDialog = ({
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
                   <Users className="h-5 w-5 text-primary" />
-                  Payment Split
+                  Done
                 </DialogTitle>
                 <DialogDescription>
-                  The cost has been divided among all members
+                  They can see what they owe you under My Rides.
                 </DialogDescription>
               </DialogHeader>
 
               <div className="space-y-4">
                 <div className="text-center p-6 bg-primary/5 rounded-lg">
                   <p className="text-sm text-muted-foreground mb-2">Each person owes</p>
-                  <p className="text-4xl font-bold text-primary">${splitAmount.toFixed(2)}</p>
+                  <p className="text-4xl font-bold text-primary">{money(splitAmount)}</p>
                 </div>
 
                 <div className="space-y-2">
-                  <p className="text-sm font-medium">Members who will be notified:</p>
+                  <p className="text-sm font-medium">Told just now:</p>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {members
                       .filter(m => m.id !== currentUserId)
@@ -225,17 +236,13 @@ export const PostRidePaymentDialog = ({
                           <Avatar className="h-8 w-8">
                             <AvatarImage src={member.photo || undefined} />
                             <AvatarFallback>
-                              {member.name.split(' ').map(n => n[0]).join('')}
+                              {initials(member.name)}
                             </AvatarFallback>
                           </Avatar>
                           <span className="text-sm">{member.name}</span>
                         </div>
                       ))}
                   </div>
-                </div>
-
-                <div className="text-xs text-muted-foreground text-center">
-                  Members will receive notifications after attendance is confirmed
                 </div>
 
                 <Button onClick={() => onOpenChange(false)} className="w-full">
@@ -249,7 +256,10 @@ export const PostRidePaymentDialog = ({
 
       <VenmoUsernameDialog
         open={showVenmoDialog}
-        onOpenChange={setShowVenmoDialog}
+        onOpenChange={(next) => {
+          setShowVenmoDialog(next);
+          if (!next) onOpenChange(false);
+        }}
         onSubmitted={handleVenmoSubmitted}
         currentUserId={currentUserId}
       />

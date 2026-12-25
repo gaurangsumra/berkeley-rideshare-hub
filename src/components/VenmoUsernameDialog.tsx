@@ -33,7 +33,7 @@ export const VenmoUsernameDialog = ({
     e.preventDefault();
     
     // Validate username
-    const trimmedUsername = username.trim();
+    const trimmedUsername = username.trim().replace(/^@/, "");
     if (!trimmedUsername) {
       toast.error("Please enter your Venmo username");
       return;
@@ -58,7 +58,6 @@ export const VenmoUsernameDialog = ({
 
       toast.success("Venmo username saved!");
       onSubmitted(trimmedUsername);
-      onOpenChange(false);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to save Venmo username');
     } finally {

@@ -17,7 +17,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { toast } from "sonner";
-import { debounce } from "@/lib/utils";
+import { debounce, errorMessage } from "@/lib/utils";
 import { format } from "date-fns";
 import { AlertCircle, ArrowRight } from "lucide-react";
 
@@ -117,7 +117,7 @@ export const CreateEventDialog = ({
     }
 
     if (!formData.rideshare && !formData.carpool) {
-      toast.error("Please select at least one travel option");
+      toast.error("Choose Uber or Lyft, or your own car");
       return;
     }
 
@@ -200,10 +200,7 @@ export const CreateEventDialog = ({
       if (memberError) {
         toast.error("Event and ride groups created, but failed to join. Please join manually.");
       } else {
-        const message = rideGroups.length > 1 
-          ? "Event and ride groups created successfully!" 
-          : "Event and ride group created successfully!";
-        toast.success(message);
+        toast.success("Your event and ride are up");
       }
 
       onOpenChange(false);
@@ -221,7 +218,7 @@ export const CreateEventDialog = ({
         minCapacity: 1,
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to create event");
+      toast.error(errorMessage(error, "Could not add this event"));
     } finally {
       setLoading(false);
     }
@@ -231,28 +228,28 @@ export const CreateEventDialog = ({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[550px] max-h-[90vh]">
         <DialogHeader>
-          <DialogTitle>Create New Event</DialogTitle>
+          <DialogTitle>Add an event</DialogTitle>
           <DialogDescription>
-            Add a new event and automatically create your ride group
+            You offer the first ride to it, and others can join
           </DialogDescription>
         </DialogHeader>
         
         <ScrollArea className="max-h-[calc(90vh-120px)] pr-4">
           <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <Label htmlFor="name">Event Name *</Label>
+            <Label htmlFor="name">Event name</Label>
             <Input
               id="name"
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              placeholder="Tech Networking Event"
+              placeholder="Climate summit"
               required
             />
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <Label htmlFor="date">Date *</Label>
+              <Label htmlFor="date">Date</Label>
               <Input
                 id="date"
                 type="date"
@@ -262,7 +259,7 @@ export const CreateEventDialog = ({
               />
             </div>
             <div>
-              <Label htmlFor="time">Time *</Label>
+              <Label htmlFor="time">Start time</Label>
               <Input
                 id="time"
                 type="time"
@@ -274,18 +271,18 @@ export const CreateEventDialog = ({
           </div>
 
           <div>
-            <Label htmlFor="destination">Location Name *</Label>
+            <Label htmlFor="destination">Where</Label>
             <Input
               id="destination"
               value={formData.destination}
               onChange={(e) => setFormData({ ...formData, destination: e.target.value })}
-              placeholder="Tech Hub SF"
+              placeholder="Moscone West"
               required
             />
           </div>
 
           <div>
-            <Label htmlFor="city">City *</Label>
+            <Label htmlFor="city">City</Label>
             <Input
               id="city"
               value={formData.city}
@@ -296,12 +293,12 @@ export const CreateEventDialog = ({
           </div>
 
           <div>
-            <Label htmlFor="description">Description (Optional)</Label>
+            <Label htmlFor="description">Details (optional)</Label>
             <Textarea
               id="description"
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              placeholder="Add details about the event..."
+              placeholder="What should people know?"
               rows={3}
             />
           </div>
@@ -310,14 +307,14 @@ export const CreateEventDialog = ({
 
           <div className="space-y-4">
             <div>
-              <h3 className="font-semibold text-base">Your Ride Preferences *</h3>
+              <h3 className="font-semibold text-base">Your ride</h3>
               <p className="text-sm text-muted-foreground mt-1">
-                You'll be automatically added to a ride group for this event
+                It leaves an hour before the event. You can change that later.
               </p>
             </div>
 
             <div>
-              <Label>Travel Options * (select at least one)</Label>
+              <p className="text-sm font-medium">How are you getting there?</p>
               <div className="mt-2 space-y-3">
                 <div className="space-y-1">
                   <div className="flex items-center space-x-2">
@@ -327,11 +324,11 @@ export const CreateEventDialog = ({
                       onCheckedChange={(checked) => setFormData({ ...formData, rideshare: checked as boolean })}
                     />
                     <Label htmlFor="rideshare" className="font-normal cursor-pointer">
-                      Rideshare (Splitting an Uber/Lyft)
+                      Uber or Lyft
                     </Label>
                   </div>
                   <p className="text-xs text-muted-foreground ml-6">
-                    No car needed - split the cost with the group
+                    No car needed. Everyone splits the fare.
                   </p>
                 </div>
                 <div className="space-y-1">
@@ -342,13 +339,11 @@ export const CreateEventDialog = ({
                       onCheckedChange={(checked) => setFormData({ ...formData, carpool: checked as boolean })}
                     />
                     <Label htmlFor="carpool" className="font-normal cursor-pointer">
-                      Carpool (Student Driver)
+                      My own car
                     </Label>
                   </div>
                   <p className="text-xs text-muted-foreground ml-6">
-                    {formData.carpool 
-                      ? "✓ You'll be the driver for this ride" 
-                      : "You'll drive your car and offer rides"}
+                    You drive and take passengers.
                   </p>
                 </div>
               </div>
@@ -357,7 +352,7 @@ export const CreateEventDialog = ({
             {formData.carpool && (
               <div className="space-y-4 p-4 bg-muted/50 rounded-lg">
                 <div>
-                  <Label htmlFor="maxCapacity">Maximum Passengers (excluding driver)</Label>
+                  <Label htmlFor="maxCapacity">Passenger seats</Label>
                   <Input
                     id="maxCapacity"
                     type="number"
@@ -372,7 +367,7 @@ export const CreateEventDialog = ({
                   />
                 </div>
                 <div>
-                  <Label htmlFor="minCapacity">Minimum Passengers Needed</Label>
+                  <Label htmlFor="minCapacity">Fewest passengers you'd drive for</Label>
                   <Input
                     id="minCapacity"
                     type="number"
@@ -385,9 +380,6 @@ export const CreateEventDialog = ({
                     })}
                     className="mt-1"
                   />
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Need at least {formData.minCapacity} passenger{formData.minCapacity > 1 ? 's' : ''}, max {formData.maxCapacity}
-                  </p>
                 </div>
               </div>
             )}
@@ -447,7 +439,7 @@ export const CreateEventDialog = ({
               Cancel
             </Button>
             <Button type="submit" disabled={loading}>
-              {loading ? "Creating..." : "Create Event"}
+              {loading ? "Saving..." : "Add event"}
             </Button>
           </div>
         </form>

@@ -11,9 +11,30 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "sonner";
-import { Loader2, Users, Clock } from "lucide-react";
+import { Loader2, Users, Clock, Star } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
+import { initials } from "@/lib/rides";
+import { errorMessage } from "@/lib/utils";
 import { PostRidePaymentDialog } from "./PostRidePaymentDialog";
+
+const StarRating = ({ name, value, onChange }: { name: string; value: number; onChange: (value: number) => void }) => (
+  <div role="radiogroup" aria-label={`Rate ${name}`} className="ml-7 mt-2 flex items-center">
+    {[1, 2, 3, 4, 5].map((n) => (
+      <button
+        key={n}
+        type="button"
+        role="radio"
+        aria-checked={value === n}
+        aria-label={`${n} ${n === 1 ? "star" : "stars"}`}
+        onClick={() => onChange(value === n ? 0 : n)}
+        className="rounded p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Star className={`h-5 w-5 ${n <= value ? "fill-accent text-accent" : "text-muted-foreground/50"}`} />
+      </button>
+    ))}
+    {value === 0 && <span className="ml-1 text-xs text-muted-foreground">Rate them (optional)</span>}
+  </div>
+);
 
 interface RideMember {
   user_id: string;
@@ -27,6 +48,7 @@ interface Survey {
   id: string;
   ride_id: string;
   survey_deadline: string;
+  survey_status: string | null;
   total_members: number;
   responses_received: number;
 }
@@ -51,6 +73,7 @@ export const AttendanceSurveyDialog = ({
   const [survey, setSurvey] = useState<Survey | null>(null);
   const [members, setMembers] = useState<RideMember[]>([]);
   const [selectedUserIds, setSelectedUserIds] = useState<Set<string>>(new Set());
+  const [stars, setStars] = useState<Record<string, number>>({});
   const [respondents, setRespondents] = useState<string[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string>("");
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
@@ -186,20 +209,16 @@ export const AttendanceSurveyDialog = ({
 
       if (responseError) throw responseError;
 
-      // Update response count
-      const newResponseCount = survey.responses_received + 1;
-      await supabase
-        .from('ride_attendance_surveys')
-        .update({ responses_received: newResponseCount })
-        .eq('id', survey.id);
-
-      // Check if threshold reached (50%)
-      const threshold = Math.ceil(survey.total_members * 0.5);
-      if (newResponseCount >= threshold) {
-        await supabase.functions.invoke('process-attendance-consensus', {
-          body: { survey_id: survey.id }
-        });
+      const ratings = Array.from(selectedUserIds)
+        .filter((id) => id !== currentUserId && stars[id])
+        .map((id) => ({ ride_id: rideId, rater_user_id: currentUserId, rated_user_id: id, rating: stars[id] }));
+      if (ratings.length > 0) {
+        const { error: ratingError } = await supabase.from('user_ratings').insert(ratings);
+        if (ratingError) toast.error('Your ratings were not saved');
       }
+
+      // The database counts the answers and settles the ride once half the
+      // riders have given one (trg_count_attendance_answer).
 
       // Check if user marked themselves as attended
       if (selectedUserIds.has(currentUserId)) {
@@ -209,6 +228,7 @@ export const AttendanceSurveyDialog = ({
           .select(`
             travel_mode,
             events(name),
+            uber_payments(id),
             ride_members(user_id, role, willing_to_pay, profiles(id, name, photo, program))
           `)
           .eq('id', rideId)
@@ -223,11 +243,11 @@ export const AttendanceSurveyDialog = ({
             (payerCandidate?.user_id === currentUserId) || 
             (driver?.user_id === currentUserId && rideData.travel_mode === 'Carpool (Student Driver)');
           
-          if (shouldEnterPayment) {
+          if (shouldEnterPayment && rideData.uber_payments.length === 0) {
             // Store ride details and open payment dialog
             setRideDetails(rideData);
             setShowPaymentDialog(true);
-            toast.success('Response submitted. Please enter the payment amount.');
+            toast.success('Thanks. Now enter what the ride cost.');
             onOpenChange(false);
             onSubmitted?.();
             return;
@@ -235,11 +255,11 @@ export const AttendanceSurveyDialog = ({
         }
       }
 
-      toast.success('Response submitted successfully');
+      toast.success('Thanks. That helps everyone trust the ratings.');
       onOpenChange(false);
       onSubmitted?.();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to submit response');
+      toast.error(errorMessage(error, 'Could not save your answer'));
     } finally {
       setSubmitting(false);
     }
@@ -249,9 +269,28 @@ export const AttendanceSurveyDialog = ({
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent>
+          <DialogHeader>
+            <DialogTitle>One moment...</DialogTitle>
+            <DialogDescription>Loading who was in the ride</DialogDescription>
+          </DialogHeader>
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-8 w-8 animate-spin text-primary" />
           </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  if (survey && (survey.survey_status === 'completed' || respondents.includes(currentUserId))) {
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{respondents.includes(currentUserId) ? "You've answered this one" : "This one is settled"}</DialogTitle>
+            <DialogDescription>
+              {respondents.length} of {survey.total_members} riders said who came. Thanks for keeping the ratings honest.
+            </DialogDescription>
+          </DialogHeader>
         </DialogContent>
       </Dialog>
     );
@@ -279,7 +318,7 @@ export const AttendanceSurveyDialog = ({
         <DialogHeader>
           <DialogTitle>Who showed up?</DialogTitle>
           <DialogDescription>
-            Mark everyone who attended the ride to {eventName}
+            Tick everyone who was in the ride to {eventName}, including you
           </DialogDescription>
         </DialogHeader>
 
@@ -307,41 +346,35 @@ export const AttendanceSurveyDialog = ({
               const isCurrentUser = member.user_id === currentUserId;
               
               return (
-                <div
-                  key={member.user_id}
-                  className="flex items-center gap-3 p-3 rounded-lg border bg-card hover:bg-accent/50 transition-colors"
-                >
-                  <Checkbox
-                    checked={selectedUserIds.has(member.user_id)}
-                    onCheckedChange={() => handleToggleMember(member.user_id)}
-                    disabled={hasResponded && !isCurrentUser}
-                  />
-                  <Avatar className="h-10 w-10">
-                    <AvatarImage src={member.profiles.photo || undefined} />
-                    <AvatarFallback>
-                      {member.profiles.name.split(' ').map(n => n[0]).join('')}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1">
-                    <p className="font-medium">
-                      {member.profiles.name}
-                      {isCurrentUser && " (You)"}
-                    </p>
-                    {hasResponded && !isCurrentUser && (
-                      <p className="text-xs text-muted-foreground">Already responded</p>
-                    )}
-                  </div>
+                <div key={member.user_id} className="rounded-lg border bg-card p-3 has-[[data-state=checked]]:border-primary">
+                  <label className="flex cursor-pointer items-center gap-3">
+                    <Checkbox
+                      checked={selectedUserIds.has(member.user_id)}
+                      onCheckedChange={() => handleToggleMember(member.user_id)}
+                    />
+                    <Avatar className="h-10 w-10">
+                      <AvatarImage src={member.profiles.photo || undefined} alt="" />
+                      <AvatarFallback>{initials(member.profiles.name)}</AvatarFallback>
+                    </Avatar>
+                    <span className="flex-1">
+                      <span className="block font-medium">
+                        {member.profiles.name}
+                        {isCurrentUser && " (you)"}
+                      </span>
+                      {hasResponded && <span className="block text-xs text-muted-foreground">Has answered</span>}
+                    </span>
+                  </label>
+                  {selectedUserIds.has(member.user_id) && !isCurrentUser && (
+                    <StarRating
+                      name={member.profiles.name}
+                      value={stars[member.user_id] ?? 0}
+                      onChange={(value) => setStars({ ...stars, [member.user_id]: value })}
+                    />
+                  )}
                 </div>
               );
             })}
           </div>
-
-          {/* Respondents Info */}
-          {respondents.length > 0 && (
-            <div className="text-xs text-muted-foreground">
-              {respondents.length === 1 ? '1 person has' : `${respondents.length} people have`} already responded
-            </div>
-          )}
 
           {/* Submit Button */}
           <Button
@@ -352,10 +385,10 @@ export const AttendanceSurveyDialog = ({
             {submitting ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Submitting...
+                Saving...
               </>
             ) : (
-              'Submit Response'
+              'Save'
             )}
           </Button>
         </div>

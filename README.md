@@ -1,73 +1,58 @@
-# Welcome to your Lovable project
+# Berkeley Rides
 
-## Project info
+Berkeley students share rides to off-campus events and split the fare.
 
-**URL**: https://lovable.dev/projects/42c1f643-31d3-4e02-9d60-1b112c9b8f8c
+- Live site: https://berkeleyrides.netlify.app
+- Demo, no account needed: https://berkeleyrides.netlify.app/demo
 
-## How can I edit this code?
-
-There are several ways of editing your application.
-
-**Use Lovable**
-
-Simply visit the [Lovable Project](https://lovable.dev/projects/42c1f643-31d3-4e02-9d60-1b112c9b8f8c) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
+## Run it
 
 ```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
-npm run dev
+npm install
+npm run dev        # http://localhost:8080
 ```
 
-**Edit a file directly in GitHub**
+`.env.production` holds the public Supabase address and key. To run against
+another project, copy `.env.example` to `.env.local` and fill it in. The demo
+needs neither: open http://localhost:8080/demo.
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Production build into `dist/` |
+| `npm run typecheck` | Type check |
+| `npm run refresh-events` | Updates the bundled copy of the Haas calendar |
 
-**Use GitHub Codespaces**
+## How it fits together
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+- `src/`: React, TypeScript, Tailwind and shadcn/ui. Every ride action (join,
+  leave, cancel, pay) goes through `src/lib/rides.ts`.
+- `src/demo/`: the demo. The same screens run on made-up data held in the
+  browser tab, so it works even when the database is down. `engine.ts` answers
+  the app's queries, `seed.ts` holds the people and rides, `companions.ts` makes
+  the others react.
+- `supabase/migrations/`: tables, access rules and triggers. The database decides
+  who sees what: berkeley.edu accounts see all rides, guests see the ride they
+  were invited to, everyone else sees nothing.
+- `supabase/functions/`: email and invite links, and the admin AI insights.
+- `netlify/functions/`: `haas-events` serves the public Haas calendar.
+  `keep-awake` runs four times a day, so the free Supabase plan does not pause
+  the database, and it opens the "Who came?" check after each ride.
 
-## What technologies are used for this project?
+## Deploy
 
-This project is built with:
+Netlify builds and publishes every push to `main`.
 
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
+If a change adds files to `supabase/migrations/`, run them first, oldest first,
+in the Supabase SQL editor. The ones from December 2026 are safe to run twice.
+Functions go out with `supabase functions deploy <name>`.
 
-## How can I deploy this project?
+## Optional settings
 
-Simply open [Lovable](https://lovable.dev/projects/42c1f643-31d3-4e02-9d60-1b112c9b8f8c) and click on Share -> Publish.
+Set these as Supabase function secrets:
 
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+| Secret | Needed for |
+| --- | --- |
+| `RESEND_API_KEY` | Emails about rides and invites. Without it the app only uses the bell. |
+| `EMAIL_FROM` | The sender. It has to be on a domain verified in Resend. |
+| `ANTHROPIC_API_KEY` | The AI Insights tab in the admin dashboard |
+| `FRONTEND_URL` | The site's address, if it moves away from berkeleyrides.netlify.app |

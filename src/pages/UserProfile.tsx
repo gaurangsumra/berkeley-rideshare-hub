@@ -8,6 +8,7 @@ import { ArrowLeft, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { RatingBadge } from "@/components/RatingBadge";
 import { Navigation } from "@/components/Navigation";
+import { VenmoLink } from "@/components/VenmoLink";
 
 interface Profile {
   id: string;
@@ -32,29 +33,8 @@ const UserProfile = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    checkAuthAndFetch();
-  }, [userId, navigate]);
-
-  const checkAuthAndFetch = async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      navigate("/auth");
-      return;
-    }
-
-    const { data: currentProfile } = await supabase
-      .from('profiles')
-      .select('photo')
-      .eq('id', session.user.id)
-      .single();
-
-    if (!currentProfile?.photo) {
-      navigate("/onboarding");
-      return;
-    }
-
     fetchProfileData();
-  };
+  }, [userId]);
 
   const fetchProfileData = async () => {
     if (!userId) return;
@@ -86,35 +66,18 @@ const UserProfile = () => {
         venmo_username: fullProfile?.venmo_username || null
       });
 
-      // Fetch stats
-      const [completionsRes, ridesRes, ratingsRes] = await Promise.all([
-        supabase
-          .from('ride_completions')
-          .select('id')
-          .eq('user_id', userId)
-          .eq('confirmed_by_consensus', true),
-        supabase
-          .from('ride_members')
-          .select('id')
-          .eq('user_id', userId),
-        supabase
-          .from('user_ratings')
-          .select('rating')
-          .eq('rated_user_id', userId)
+      const [statsRes, ratingsRes] = await Promise.all([
+        supabase.rpc('get_user_ride_stats', { user_uuid: userId }),
+        supabase.from('user_ratings').select('rating').eq('rated_user_id', userId)
       ]);
-
-      const completedCount = completionsRes.data?.length || 0;
-      const totalCount = ridesRes.data?.length || 0;
+      const rideStats = statsRes.data?.[0];
       const ratings = ratingsRes.data || [];
-      const avgRating = ratings.length > 0
-        ? ratings.reduce((sum, r) => sum + (r.rating || 0), 0) / ratings.length
-        : 0;
 
       setStats({
-        completedRides: completedCount,
-        totalRides: totalCount,
-        completionRate: totalCount > 0 ? (completedCount / totalCount) * 100 : 0,
-        averageRating: avgRating
+        completedRides: rideStats?.completed_rides ?? 0,
+        totalRides: rideStats?.total_rides ?? 0,
+        completionRate: Number(rideStats?.completion_percentage ?? 0),
+        averageRating: ratings.length > 0 ? ratings.reduce((sum, r) => sum + (r.rating || 0), 0) / ratings.length : 0
       });
     } catch (error) {
       toast.error("Failed to load user profile");
@@ -196,9 +159,9 @@ const UserProfile = () => {
             <Card>
               <CardContent className="pt-6 text-center">
                 <p className="text-4xl font-bold text-primary mb-2">
-                  {stats.completionRate.toFixed(0)}%
+                  {stats.completedRides > 0 ? `${stats.completionRate.toFixed(0)}%` : 'N/A'}
                 </p>
-                <p className="text-sm text-muted-foreground">Completion Rate</p>
+                <p className="text-sm text-muted-foreground">Showed Up</p>
               </CardContent>
             </Card>
 
@@ -207,7 +170,7 @@ const UserProfile = () => {
                 <p className="text-4xl font-bold text-primary mb-2">
                   {stats.averageRating > 0 ? stats.averageRating.toFixed(1) : 'N/A'}
                 </p>
-                <p className="text-sm text-muted-foreground">Average Rating</p>
+                <p className="text-sm text-muted-foreground">Average Stars</p>
               </CardContent>
             </Card>
           </div>
@@ -220,10 +183,8 @@ const UserProfile = () => {
               <p className="text-sm font-medium text-muted-foreground mb-3">
                 Payment Information
               </p>
-              <a
-                href={`https://venmo.com/${profile.venmo_username}`}
-                target="_blank"
-                rel="noopener noreferrer"
+              <VenmoLink
+                username={profile.venmo_username}
                 className="flex items-center justify-between p-4 bg-primary/5 hover:bg-primary/10 rounded-lg transition-colors"
               >
                 <div className="flex items-center gap-3">
@@ -236,7 +197,7 @@ const UserProfile = () => {
                   </div>
                 </div>
                 <ExternalLink className="w-5 h-5 text-muted-foreground" />
-              </a>
+              </VenmoLink>
             </CardContent>
           </Card>
         )}

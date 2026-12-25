@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Check, Copy, Link2, Mail } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "sonner";
-import { Mail, Link2, Copy, Check } from "lucide-react";
-import { supabase, SUPABASE_FUNCTIONS_URL } from "@/integrations/supabase/client";
+import { isDemoMode } from "@/demo/mode";
+import { createInvite } from "@/lib/inviteLink";
+import { errorMessage } from "@/lib/utils";
 
 interface InviteDialogProps {
   open: boolean;
@@ -16,262 +17,101 @@ interface InviteDialogProps {
 
 export const InviteDialog = ({ open, onOpenChange, rideId }: InviteDialogProps) => {
   const [email, setEmail] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [success, setSuccess] = useState(false);
-  const [inviteLink, setInviteLink] = useState<string | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [working, setWorking] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [activeTab, setActiveTab] = useState<"email" | "link">("link");
+  const demo = isDemoMode();
 
-  const handleSendInvite = async () => {
-    if (!email.trim()) {
-      toast.error("Please enter an email address");
-      return;
-    }
+  const reset = () => {
+    setLink(null);
+    setNote("");
+    setEmail("");
+  };
 
-    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    if (!emailRegex.test(email) || email.length > 254) {
-      toast.error("Please enter a valid email address");
-      return;
-    }
-
+  const handleCreate = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const address = email.trim();
+    setWorking(true);
     try {
-      setLoading(true);
-      
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        toast.error("You must be logged in to send invites");
-        return;
-      }
-
-      const res = await fetch(`${SUPABASE_FUNCTIONS_URL}/send-ride-invite`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-          'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-        },
-        body: JSON.stringify({
-          rideId,
-          recipientEmail: email
-        }),
-      });
-
-      if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(errorText || `Request failed with status ${res.status}`);
-      }
-
-      const data = await res.json();
-
-      if (data?.existingUser) {
-        toast.success("User already exists - they've been granted access to this ride!");
-      } else {
-        toast.success("Invite sent successfully! They'll receive an email with a registration link.");
-      }
-      
-      setSuccess(true);
-      setTimeout(() => {
-        setEmail("");
-        setSuccess(false);
+      const result = await createInvite(rideId, address || undefined);
+      if (result.existingUser) {
+        toast.success(`${address} already has an account. The invitation is in their notifications.`);
+        reset();
         onOpenChange(false);
-      }, 2000);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to send invite");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGenerateLink = async () => {
-    try {
-      setLoading(true);
-      
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        toast.error("You must be logged in to generate invite links");
         return;
       }
-
-      const res = await fetch(`${SUPABASE_FUNCTIONS_URL}/send-ride-invite`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-          'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-        },
-        body: JSON.stringify({
-          rideId,
-          linkOnly: true
-        }),
-      });
-
-      if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(errorText || `Request failed with status ${res.status}`);
-      }
-
-      const data = await res.json();
-
-      setInviteLink(data.inviteLink);
-      toast.success("Invite link generated! Share it with anyone.");
+      setLink(result.inviteLink);
+      if (demo) setNote("The live site makes a private link here. This one opens the demo.");
+      else if (result.emailSent) setNote(`Sent to ${address}. You can also pass the link on yourself.`);
+      else if (address) setNote(`The email could not be sent, so pass this link to ${address} yourself. Only that address can use it.`);
+      else setNote("Works once, for three days.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to generate invite link");
+      toast.error(errorMessage(error, "The invite could not be created"));
     } finally {
-      setLoading(false);
+      setWorking(false);
     }
   };
 
-  const handleCopyLink = async () => {
-    if (!inviteLink) return;
-    
+  const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(inviteLink);
+      await navigator.clipboard.writeText(link!);
       setCopied(true);
-      toast.success("Link copied to clipboard!");
       setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
-      toast.error("Failed to copy link");
+    } catch {
+      toast.error("Copying is blocked in this browser. Select the link and copy it by hand.");
     }
-  };
-
-  const handleWhatsAppShare = () => {
-    if (!inviteLink) return;
-    
-    const message = encodeURIComponent(
-      `Hey! Join my ride on Berkeley Rides:\n${inviteLink}\n\nThis link expires in 3 days.`
-    );
-    window.open(`https://wa.me/?text=${message}`, '_blank');
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) reset();
+        onOpenChange(next);
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Invite Someone to This Ride</DialogTitle>
-          <DialogDescription>
-            Share this ride with Berkeley or non-Berkeley students
-          </DialogDescription>
+          <DialogTitle>Invite someone</DialogTitle>
+          <DialogDescription>They don't need a berkeley.edu address. They will see this ride and nothing else.</DialogDescription>
         </DialogHeader>
 
-        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "email" | "link")}>
-          <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="link" className="flex items-center gap-2">
-              <Link2 className="w-4 h-4" />
-              Get Link
-            </TabsTrigger>
-            <TabsTrigger value="email" className="flex items-center gap-2">
-              <Mail className="w-4 h-4" />
-              Send Email
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="link" className="space-y-4">
-            {!inviteLink ? (
-              <>
-                <p className="text-sm text-muted-foreground">
-                  Generate a shareable link that anyone can use to join this ride. 
-                  Perfect for sharing via WhatsApp, text, or social media.
-                </p>
-                <Button 
-                  onClick={handleGenerateLink} 
-                  disabled={loading}
-                  className="w-full"
-                >
-                  <Link2 className="w-4 h-4 mr-2" />
-                  {loading ? "Generating..." : "Generate Invite Link"}
+        {link ? (
+          <div className="space-y-4">
+            <div className="flex gap-2">
+              <Input value={link} readOnly aria-label="Invite link" onFocus={(e) => e.target.select()} />
+              <Button size="icon" variant="outline" onClick={handleCopy} aria-label={copied ? "Copied" : "Copy link"}>
+                {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground">{note}</p>
+            <div className="flex gap-2">
+              {!demo && (
+                <Button asChild variant="outline" className="flex-1">
+                  <a href={`https://wa.me/?text=${encodeURIComponent(`Join my ride on Berkeley Rides: ${link}`)}`} target="_blank" rel="noopener noreferrer">
+                    Share on WhatsApp
+                  </a>
                 </Button>
-              </>
-            ) : (
-              <>
-                <div className="space-y-2">
-                  <Label>Share this link:</Label>
-                  <div className="flex gap-2">
-                    <Input 
-                      value={inviteLink} 
-                      readOnly 
-                      className="flex-1 text-sm"
-                    />
-                    <Button 
-                      size="icon" 
-                      variant="outline"
-                      onClick={handleCopyLink}
-                    >
-                      {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                    </Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    ⏰ Expires in 3 days • 👤 Can be used once
-                  </p>
-                </div>
-                
-                <div className="flex gap-2">
-                  <Button 
-                    onClick={handleWhatsAppShare}
-                    variant="outline"
-                    className="flex-1"
-                  >
-                    Share via WhatsApp
-                  </Button>
-                  <Button 
-                    onClick={() => {
-                      setInviteLink(null);
-                      onOpenChange(false);
-                    }}
-                    variant="secondary"
-                  >
-                    Done
-                  </Button>
-                </div>
-              </>
-            )}
-          </TabsContent>
-
-          <TabsContent value="email" className="space-y-4">
-            {!success ? (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="invite-email">Email Address</Label>
-                  <Input
-                    id="invite-email"
-                    type="email"
-                    placeholder="friend@example.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleSendInvite()}
-                    disabled={loading}
-                  />
-                  <p className="text-sm text-muted-foreground">
-                    They'll receive an email with a registration link that expires in 3 days.
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <Button 
-                    onClick={handleSendInvite} 
-                    disabled={loading} 
-                    className="flex-1"
-                  >
-                    <Mail className="w-4 h-4 mr-2" />
-                    {loading ? "Sending..." : "Send Invite"}
-                  </Button>
-                  <Button 
-                    onClick={() => onOpenChange(false)} 
-                    variant="outline"
-                    disabled={loading}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <div className="text-center py-4">
-                <p className="text-lg font-medium text-green-600">✓ Invite Sent!</p>
-                <p className="text-sm text-muted-foreground mt-2">
-                  Closing automatically...
-                </p>
-              </div>
-            )}
-          </TabsContent>
-        </Tabs>
+              )}
+              <Button variant="secondary" className="flex-1" onClick={reset}>
+                Make another
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleCreate} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="invite-email">Their email (optional)</Label>
+              <Input id="invite-email" type="email" placeholder="friend@example.com" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />
+              <p className="text-xs text-muted-foreground">With an email, only that person can use the link.</p>
+            </div>
+            <Button type="submit" disabled={working} className="w-full">
+              {email.trim() ? <Mail className="mr-2 h-4 w-4" aria-hidden="true" /> : <Link2 className="mr-2 h-4 w-4" aria-hidden="true" />}
+              {working ? "One moment..." : email.trim() ? "Send invite" : "Create a link"}
+            </Button>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

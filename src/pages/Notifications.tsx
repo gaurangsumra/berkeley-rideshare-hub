@@ -8,6 +8,7 @@ import { Bell, Check, CheckCheck } from "lucide-react";
 import { toast } from "sonner";
 import { formatDistanceToNow } from "date-fns";
 import { Navigation } from "@/components/Navigation";
+import { noticePath } from "@/lib/notifications";
 
 interface Notification {
   id: string;
@@ -26,10 +27,8 @@ const Notifications = () => {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
 
   useEffect(() => {
-    checkAuthAndFetch();
-  }, [navigate]);
+    fetchNotifications();
 
-  useEffect(() => {
     const channel = supabase
       .channel('notifications_realtime')
       .on(
@@ -43,27 +42,6 @@ const Notifications = () => {
       supabase.removeChannel(channel);
     };
   }, []);
-
-  const checkAuthAndFetch = async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      navigate("/auth");
-      return;
-    }
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('photo')
-      .eq('id', session.user.id)
-      .single();
-
-    if (!profile?.photo) {
-      navigate("/onboarding");
-      return;
-    }
-
-    fetchNotifications();
-  };
 
   const fetchNotifications = async () => {
     try {
@@ -123,23 +101,8 @@ const Notifications = () => {
       await markAsRead(notification.id);
     }
 
-    // Navigate based on notification type
-    if (notification.type === 'payment_amount_entered' || notification.type === 'venmo_required') {
-      navigate('/my-rides');
-    } else if (notification.type === 'new_chat_message' && notification.ride_id) {
-      navigate(`/rides/${notification.ride_id}?openChat=true`);
-    } else if (notification.ride_id) {
-      // First try to get the ride's event_id
-      const { data: rideData } = await supabase
-        .from('ride_groups')
-        .select('event_id')
-        .eq('id', notification.ride_id)
-        .single();
-
-      if (rideData?.event_id) {
-        navigate(`/rides/${notification.ride_id}`);
-      }
-    }
+    const path = noticePath(notification);
+    if (path) navigate(path);
   };
 
   const filteredNotifications = filter === 'unread' 
@@ -170,12 +133,6 @@ const Notifications = () => {
               </p>
             )}
           </div>
-          {unreadCount > 0 && (
-            <Button onClick={markAllAsRead} variant="outline" size="sm">
-              <CheckCheck className="w-4 h-4 mr-2" />
-              Mark all read
-            </Button>
-          )}
         </div>
 
         {/* Filter Tabs */}
@@ -194,6 +151,12 @@ const Notifications = () => {
           >
             Unread ({unreadCount})
           </Button>
+          {unreadCount > 0 && (
+            <Button onClick={markAllAsRead} variant="ghost" size="sm" className="ml-auto">
+              <CheckCheck className="w-4 h-4 mr-2" />
+              Mark all read
+            </Button>
+          )}
         </div>
 
         {/* Notifications List */}

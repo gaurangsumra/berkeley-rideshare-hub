@@ -172,11 +172,10 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
             <div className="space-y-3">
               <p className="text-sm font-medium">How Completion Works</p>
               <ol className="list-decimal list-inside space-y-2 text-sm text-muted-foreground">
-                <li>24 hours after event ends, all ride members get a survey</li>
-                <li>Survey asks: "Who showed up?" (including yourself)</li>
+                <li>After the ride, open it from My Rides and choose "Who came?"</li>
+                <li>Tick everyone who showed up, yourself included, and rate them if you like</li>
                 <li>If <strong>majority</strong> (&gt;50%) confirm you attended → completed</li>
                 <li>In 50/50 ties, your self-report is the tiebreaker</li>
-                <li>Only after completion can you rate companions</li>
               </ol>
             </div>
 
@@ -185,7 +184,7 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
               <ul className="list-disc list-inside space-y-1 text-sm text-muted-foreground ml-2">
                 <li>Prevents "gaming" the system</li>
                 <li>Rewards consistency and reliability</li>
-                <li>New users start with "N/A" (fair for everyone)</li>
+                <li>New users have no rating until their first completed ride</li>
                 <li>You can only rate people you actually rode with</li>
               </ul>
             </div>
@@ -223,7 +222,7 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
                 <AccordionContent className="space-y-4 text-sm text-muted-foreground">
                   <div>
                     <p className="font-medium text-foreground mb-1">How do I create a ride?</p>
-                    <p>Find an event on the Events page, click "Create Ride Group," set capacity, departure time, and travel mode. Your ride will appear immediately for others to join.</p>
+                    <p>Find an event on the Events page, click "Offer a ride", then set the departure time and seats. Your ride will appear immediately for others to join.</p>
                   </div>
                   <div>
                     <p className="font-medium text-foreground mb-1">Can I join multiple rides for the same event?</p>
@@ -250,11 +249,11 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
                   </div>
                   <div>
                     <p className="font-medium text-foreground mb-1">What counts as a completed ride?</p>
-                    <p>A ride is completed when the majority of members confirm you attended via the 24-hour post-event survey.</p>
+                    <p>A ride is completed when the majority of members confirm you attended after the ride.</p>
                   </div>
                   <div>
-                    <p className="font-medium text-foreground mb-1">Why is my rating "N/A"?</p>
-                    <p>New users show "N/A" until they complete their first ride. This gives everyone a fair start without judgment.</p>
+                    <p className="font-medium text-foreground mb-1">Why don't I have a rating?</p>
+                    <p>It appears after your first completed ride. This gives everyone a fair start without judgment.</p>
                   </div>
                   <div>
                     <p className="font-medium text-foreground mb-1">What if someone marks me incorrectly?</p>
@@ -269,7 +268,7 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
                 <AccordionContent className="space-y-4 text-sm text-muted-foreground">
                   <div>
                     <p className="font-medium text-foreground mb-1">How do I pay for my share?</p>
-                    <p>Rides with Uber/Lyft can generate Venmo payment links. For other rides, coordinate payment directly with your group via chat.</p>
+                    <p>Whoever paid enters the total, and the app splits it. Your share appears under My Rides with a Venmo button.</p>
                   </div>
                   <div>
                     <p className="font-medium text-foreground mb-1">When should I pay?</p>
@@ -292,7 +291,7 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
                   </div>
                   <div>
                     <p className="font-medium text-foreground mb-1">How do I report a problem?</p>
-                    <p>Use the feedback form below or email support@TBD. For urgent safety concerns, contact campus police or local authorities first.</p>
+                    <p>Use the feedback form below. For urgent safety concerns, contact campus police or local authorities first.</p>
                   </div>
                   <div>
                     <p className="font-medium text-foreground mb-1">Are drivers vetted?</p>
@@ -330,21 +329,13 @@ export const AboutSheet = ({ trigger, rideId }: AboutSheetProps) => {
             <p className="text-sm text-muted-foreground">
               Have a question, suggestion, or issue? We'd love to hear from you.
             </p>
-            <FeedbackForm rideId={rideId} defaultEmail={userEmail} />
+            {userEmail ? (
+              <FeedbackForm rideId={rideId} defaultEmail={userEmail} />
+            ) : (
+              <p className="text-sm font-medium">Sign in first, then the form appears here.</p>
+            )}
           </div>
 
-          <div className="h-px bg-border/50" />
-
-          {/* Contact Info */}
-          <div className="space-y-2">
-            <h3 className="text-lg font-semibold">Contact</h3>
-            <p className="text-sm text-muted-foreground">
-              Email: <span className="font-medium">support@TBD</span>
-            </p>
-            <p className="text-sm text-muted-foreground">
-              Response time: Within 24-48 hours
-            </p>
-          </div>
         </div>
       </SheetContent>
     </Sheet>

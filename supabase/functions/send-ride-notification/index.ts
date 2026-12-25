@@ -1,357 +1,145 @@
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.76.1";
-import { Resend } from "https://esm.sh/resend@4.0.0";
-import { corsHeaders as buildCors, isAllowedOrigin } from "../_shared/cors.ts";
+import { siteFor } from '../_shared/cors.ts';
+import { sendEmail, type Email } from '../_shared/email.ts';
+import { berkeleyTime, isUuid, Refusal, serveUsers } from '../_shared/server.ts';
 
-const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
+// POST { rideId, type, messageId? }
+//
+// Tells the other people in a ride that something happened. The caller only says
+// what happened: who is told, and in what words, is decided here from the
+// database. Recipients or text sent by the browser are ignored.
 
-interface NotificationRequest {
-  type: 
-    | "member_joined"
-    | "member_left"
-    | "payment_request"
-    | "ride_deleted"
-    | "ride_updated"
-    | "meeting_point_changed"
-    | "new_chat_message"
-    | "attendance_survey"
-    | "attendance_survey_reminder";
-  rideId: string;
-  recipientEmails: string[];
-  actorName?: string;
-  eventName?: string;
-  meetingPoint?: string;
-  amount?: number;
-  splitAmount?: number;
-  messagePreview?: string;
-  departureTime?: string;
-  capacity?: number;
-  surveyDeadline?: string;
+const HOUR = 60 * 60 * 1000;
+const MAX_PER_RIDE_AND_HOUR = 20;
+const CHAT_QUIET_PERIOD = 10 * 60 * 1000;
+
+interface RideRow {
+  departure_time: string;
+  meeting_point: string | null;
+  capacity: number | null;
+  events: { name: string } | null;
+  ride_members: { user_id: string; status: string; profiles: { name: string; email: string } | null }[];
 }
 
-const handler = async (req: Request): Promise<Response> => {
-  console.log("=== send-ride-notification invoked ===");
+interface Context {
+  who: string;
+  event: string;
+  leaves: string;
+  meetingPoint: string | null;
+  seats: number | null;
+  message?: string;
+  fare?: { total: string; share: string };
+}
 
-  const origin = req.headers.get("origin");
-  const corsHeaders = buildCors(origin);
-
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
-
-  if (!isAllowedOrigin(origin)) {
-    return new Response(JSON.stringify({ error: "Origin not allowed" }), {
-      status: 403,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
-  try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const resendKey = Deno.env.get("RESEND_API_KEY");
-    
-    console.log("Environment check:", {
-      hasSupabaseUrl: !!supabaseUrl,
-      hasSupabaseKey: !!supabaseKey,
-      hasResendKey: !!resendKey,
-    });
-
-    if (!resendKey) {
-      throw new Error("RESEND_API_KEY is not configured");
-    }
-
-    const supabase = createClient(supabaseUrl, supabaseKey);
-
-    const authHeader = req.headers.get("authorization");
-    if (!authHeader) {
-      console.error("Missing authorization header");
-      throw new Error("No authorization header");
-    }
-
-    const requestBody = await req.json();
-    console.log("Request payload:", {
-      type: requestBody.type,
-      rideId: requestBody.rideId,
-      recipientCount: requestBody.recipientEmails?.length,
-      actorName: requestBody.actorName,
-    });
-
-    const {
-      type,
-      rideId,
-      recipientEmails,
-      actorName,
-      eventName,
-      meetingPoint,
-      amount,
-      splitAmount,
-      messagePreview,
-      departureTime,
-      capacity,
-      surveyDeadline,
-    }: NotificationRequest = requestBody;
-
-    if (!recipientEmails || recipientEmails.length === 0) {
-      console.log("No recipients provided, skipping email sending");
-      return new Response(
-        JSON.stringify({ success: true, sent: 0, failed: 0, message: "No recipients" }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    console.log(`Processing ${type} notification for ride ${rideId}`);
-    console.log(`Recipients: ${recipientEmails.join(", ")}`);
-
-    // Fetch ride details
-    const { data: ride } = await supabase
-      .from("ride_groups")
-      .select("departure_time, travel_mode, events(name, destination)")
-      .eq("id", rideId)
-      .single();
-
-    const event = ride?.events?.[0] as { name: string; destination: string } | undefined;
-    const finalEventName = eventName || event?.name || "your event";
-    const destination = event?.destination || "";
-
-    // Format departure time
-    const departureDate = ride?.departure_time
-      ? new Date(ride.departure_time).toLocaleString("en-US", {
-          weekday: "short",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        })
-      : "";
-
-    // Build email content based on notification type
-    let subject = "";
-    let html = "";
-
-    switch (type) {
-      case "member_joined":
-        subject = `${actorName} joined your ride to ${finalEventName}`;
-        html = `
-          <h2>New Member Joined!</h2>
-          <p><strong>${actorName}</strong> has joined your ride group to <strong>${finalEventName}</strong>.</p>
-          <p><strong>Departure:</strong> ${departureDate}</p>
-          <p><strong>Travel Mode:</strong> ${ride?.travel_mode}</p>
-          ${meetingPoint ? `<p><strong>Meeting Point:</strong> ${meetingPoint}</p>` : ""}
-          <p>Check your ride group for updates and to coordinate with your group.</p>
-        `;
-        break;
-
-      case "member_left":
-        subject = `${actorName} left your ride to ${finalEventName}`;
-        html = `
-          <h2>Member Left Ride</h2>
-          <p><strong>${actorName}</strong> has left your ride group to <strong>${finalEventName}</strong>.</p>
-          <p><strong>Departure:</strong> ${departureDate}</p>
-          <p>You may need to adjust your plans or invite someone else to fill the spot.</p>
-        `;
-        break;
-
-      case "payment_request":
-        subject = `Payment request: $${splitAmount} for ride to ${finalEventName}`;
-        html = `
-          <h2>Payment Request</h2>
-          <p><strong>${actorName}</strong> paid for your Uber ride to <strong>${finalEventName}</strong>.</p>
-          <p><strong>Total Fare:</strong> $${amount}</p>
-          <p><strong>Your Share:</strong> $${splitAmount}</p>
-          <p>Please send your payment via Venmo to settle up.</p>
-          <p><strong>Departure was:</strong> ${departureDate}</p>
-        `;
-        break;
-
-      case "ride_deleted":
-        subject = `Ride to ${finalEventName} has been cancelled`;
-        html = `
-          <h2>Ride Cancelled</h2>
-          <p>The ride group to <strong>${finalEventName}</strong> (${destination}) has been cancelled.</p>
-          <p><strong>Original Departure:</strong> ${departureDate}</p>
-          <p>You may need to find alternative transportation or join another ride group.</p>
-        `;
-        break;
-
-      case "meeting_point_changed":
-        subject = `Meeting point set for ride to ${finalEventName}`;
-        html = `
-          <h2>Meeting Point Confirmed</h2>
-          <p>The meeting point for your ride to <strong>${finalEventName}</strong> has been set.</p>
-          <p><strong>Meeting Point:</strong> ${meetingPoint}</p>
-          <p><strong>Departure:</strong> ${departureDate}</p>
-          <p><strong>Travel Mode:</strong> ${ride?.travel_mode}</p>
-          <p>Make sure to arrive on time!</p>
-        `;
-        break;
-
-      case "ride_updated":
-        const updatedDepartureDate = departureTime
-          ? new Date(departureTime).toLocaleString("en-US", {
-              weekday: "short",
-              month: "short",
-              day: "numeric",
-              hour: "numeric",
-              minute: "2-digit",
-            })
-          : departureDate;
-        subject = `Ride to ${finalEventName} has been updated`;
-        html = `
-          <h2>Ride Details Updated</h2>
-          <p><strong>${actorName}</strong> has updated the details for your ride to <strong>${finalEventName}</strong>.</p>
-          <p><strong>Updated Departure:</strong> ${updatedDepartureDate}</p>
-          ${capacity ? `<p><strong>Updated Capacity:</strong> ${capacity} people</p>` : ""}
-          ${meetingPoint ? `<p><strong>Updated Meeting Point:</strong> ${meetingPoint}</p>` : ""}
-          <p><strong>Travel Mode:</strong> ${ride?.travel_mode}</p>
-          <p>Please check the ride details to ensure you're aware of the changes.</p>
-        `;
-        break;
-
-      case "new_chat_message":
-        subject = `New message in your ride to ${finalEventName}`;
-        html = `
-          <h2>New Chat Message</h2>
-          <p><strong>${actorName}</strong> sent a message in your ride group to <strong>${finalEventName}</strong>.</p>
-          <p><em>"${messagePreview}"</em></p>
-          <p><strong>Departure:</strong> ${departureDate}</p>
-          <p><a href="${Deno.env.get("FRONTEND_URL")}/rides/${rideId}?openChat=true" style="display: inline-block; padding: 10px 20px; background-color: #3b82f6; color: white; text-decoration: none; border-radius: 5px; margin: 10px 0;">View Chat</a></p>
-          <p>Log in to view the full conversation and respond.</p>
-        `;
-        break;
-
-      case "attendance_survey":
-        const deadlineDate = surveyDeadline
-          ? new Date(surveyDeadline).toLocaleString("en-US", {
-              weekday: "short",
-              month: "short",
-              day: "numeric",
-              hour: "numeric",
-              minute: "2-digit",
-            })
-          : "";
-        subject = `🚗 Rate your ride companions for ${finalEventName}`;
-        html = `
-          <h2>Your Ride Has Ended!</h2>
-          <p>Please confirm who showed up for your ride to <strong>${finalEventName}</strong>.</p>
-          <p><strong>Why this matters:</strong> Your response helps build trust in our community and ensures accurate ride completion records.</p>
-          <p><strong>Deadline:</strong> ${deadlineDate} (48 hours)</p>
-          <p><a href="${Deno.env.get("FRONTEND_URL")}/my-rides" style="display: inline-block; padding: 10px 20px; background-color: #3b82f6; color: white; text-decoration: none; border-radius: 5px; margin: 10px 0;">Confirm Attendance</a></p>
-          <p>This will only take a moment – just check off who was there!</p>
-        `;
-        break;
-
-      case "attendance_survey_reminder":
-        subject = `⏰ Reminder: Rate your ride companions for ${finalEventName}`;
-        html = `
-          <h2>Reminder: Attendance Confirmation Needed</h2>
-          <p>You haven't confirmed who showed up for your ride to <strong>${finalEventName}</strong> yet.</p>
-          <p><strong>Your response is important!</strong> It helps maintain trust and accountability in our ride-sharing community.</p>
-          <p>Please take a moment to confirm attendance before the deadline.</p>
-          <p><a href="${Deno.env.get("FRONTEND_URL")}/my-rides" style="display: inline-block; padding: 10px 20px; background-color: #ef4444; color: white; text-decoration: none; border-radius: 5px; margin: 10px 0;">Confirm Now</a></p>
-          <p><em>If enough members don't respond, we won't be able to credit ride completions.</em></p>
-        `;
-        break;
-    }
-
-    // Helper function to add delay between batches
-    const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-    // Send emails in batches to respect Resend rate limits (2 per second)
-    const BATCH_SIZE = 2;
-    const DELAY_MS = 1100; // Slightly over 1 second to be safe
-
-    console.log(`Sending emails with subject: "${subject}"`);
-
-    const results: PromiseSettledResult<any>[] = [];
-
-    for (let i = 0; i < recipientEmails.length; i += BATCH_SIZE) {
-      const batch = recipientEmails.slice(i, i + BATCH_SIZE);
-      
-      console.log(`Processing batch ${Math.floor(i / BATCH_SIZE) + 1}: ${batch.join(", ")}`);
-      
-      const batchPromises = batch.map(async (email) => {
-        console.log(`Attempting to send email to: ${email}`);
-        return await resend.emails.send({
-          from: "Berkeley Rides <notifications@berkeleyrides.com>",
-          to: [email],
-          subject: subject,
-          html: html,
-        });
-      });
-      
-      const batchResults = await Promise.allSettled(batchPromises);
-      results.push(...batchResults);
-      
-      // Add delay between batches (but not after the last batch)
-      if (i + BATCH_SIZE < recipientEmails.length) {
-        console.log(`Waiting ${DELAY_MS}ms before next batch...`);
-        await delay(DELAY_MS);
-      }
-    }
-    
-    const successCount = results.filter((r) => r.status === "fulfilled").length;
-    const failureCount = results.filter((r) => r.status === "rejected").length;
-    
-    // Collect failed recipients
-    const failedRecipients: string[] = [];
-    let errorMessage = "";
-    
-    // Log detailed results
-    results.forEach((result, index) => {
-      if (result.status === "rejected") {
-        console.error(`Failed to send to ${recipientEmails[index]}:`, result.reason);
-        failedRecipients.push(recipientEmails[index]);
-        errorMessage = result.reason?.message || String(result.reason);
-      } else {
-        console.log(`Successfully sent to ${recipientEmails[index]}`);
-      }
-    });
-
-    console.log(`=== Email send complete: ${successCount} succeeded, ${failureCount} failed ===`);
-
-    // Log to database
-    try {
-      const { error: logError } = await supabase
-        .from('email_notification_logs')
-        .insert({
-          ride_id: rideId,
-          message_id: requestBody.messageId || null,
-          recipient_emails: recipientEmails,
-          notification_type: type,
-          success: failureCount === 0,
-          failed_recipients: failedRecipients.length > 0 ? failedRecipients : null,
-          error_message: errorMessage || null,
-        });
-      
-      if (logError) {
-        console.error("Failed to log email notification:", logError);
-      } else {
-        console.log("Email notification logged to database");
-      }
-    } catch (logErr) {
-      console.error("Error logging notification to database:", logErr);
-    }
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        sent: successCount,
-        failed: failureCount,
-      }),
-      {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      }
-    );
-  } catch (error: any) {
-    console.error("=== CRITICAL ERROR in send-ride-notification ===");
-    console.error("Error details:", error);
-    console.error("Stack trace:", error.stack);
-    return new Response(JSON.stringify({ error: error.message, stack: error.stack }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+const TEMPLATES: Record<string, (c: Context) => Pick<Email, 'subject' | 'lines'>> = {
+  member_joined: ({ who, event, leaves }) => ({
+    subject: `${who} joined your ride to ${event}`,
+    lines: [`You leave ${leaves}.`],
+  }),
+  member_left: ({ who, event, leaves }) => ({
+    subject: `${who} left your ride to ${event}`,
+    lines: [`The ride still leaves ${leaves}. There is a seat free now.`],
+  }),
+  ride_deleted: ({ event, leaves }) => ({
+    subject: `Your ride to ${event} was cancelled`,
+    lines: [`It was due to leave ${leaves}. Look for another ride, or offer one yourself.`],
+  }),
+  ride_updated: ({ who, event, leaves, meetingPoint, seats }) => ({
+    subject: `${who} changed your ride to ${event}`,
+    lines: [`It now leaves ${leaves}.`, ...(meetingPoint ? [`Meet at ${meetingPoint}.`] : []), ...(seats ? [`It has ${seats} seats.`] : [])],
+  }),
+  meeting_point_changed: ({ event, leaves, meetingPoint }) => ({
+    subject: `New meeting point for your ride to ${event}`,
+    lines: [`Meet at ${meetingPoint ?? 'the spot your group agrees on in the chat'}.`, `You leave ${leaves}.`],
+  }),
+  payment_request: ({ who, event, fare }) => ({
+    subject: `Your share of the ride to ${event}`,
+    lines: fare ? [`${who} paid ${fare.total}.`, `Your share is ${fare.share}. You'll find it under My Rides.`] : [`${who} paid for the ride. You'll find your share under My Rides.`],
+  }),
+  new_chat_message: ({ who, event, message }) => ({
+    subject: `${who} wrote to your ride to ${event}`,
+    lines: message ? [message] : [],
+  }),
 };
 
-serve(handler);
+serveUsers(async (req, db, caller) => {
+  const { type, rideId, messageId } = await req.json().catch(() => ({}));
+  if (!Object.hasOwn(TEMPLATES, type) || !isUuid(rideId)) throw new Refusal('Unknown notification');
+
+  const { data: ride, error } = await db
+    .from('ride_groups')
+    .select('departure_time, meeting_point, capacity, events(name), ride_members(user_id, status, profiles:user_id(name, email))')
+    .eq('id', rideId)
+    .maybeSingle<RideRow>();
+  if (error) throw error;
+
+  const riders = ride?.ride_members ?? [];
+  const me = riders.find((r) => r.user_id === caller.id);
+  if (!ride || !me) throw new Refusal('Only people in this ride can do that', 403);
+
+  const others = riders.filter((r) => r.user_id !== caller.id && r.status === 'joined');
+  if (others.length === 0) return { success: true, sent: 0, failed: 0 };
+
+  const context: Context = {
+    who: me.profiles?.name ?? 'Someone',
+    event: ride.events?.name ?? 'your event',
+    leaves: berkeleyTime(ride.departure_time),
+    meetingPoint: ride.meeting_point,
+    seats: ride.capacity,
+  };
+
+  if (type === 'new_chat_message') {
+    if (!isUuid(messageId)) throw new Refusal('Unknown message');
+    const { data: row } = await db
+      .from('ride_group_messages').select('message').eq('id', messageId).eq('ride_id', rideId).eq('user_id', caller.id).maybeSingle();
+    if (!row) throw new Refusal('Unknown message');
+    context.message = row.message.length > 140 ? `${row.message.slice(0, 140)}...` : row.message;
+
+    // One unread chat notice per ride is enough, however long the conversation.
+    const { data: unread } = await db
+      .from('notifications').select('user_id').eq('ride_id', rideId).eq('type', 'new_message').eq('read', false);
+    const waiting = new Set(unread?.map((n) => n.user_id));
+    const fresh = others.filter((r) => !waiting.has(r.user_id));
+    if (fresh.length > 0) {
+      const { error: noticeError } = await db.from('notifications').insert(fresh.map((r) => ({
+        user_id: r.user_id, ride_id: rideId, type: 'new_message', title: 'New message', message: `${context.who}: ${context.message}`,
+      })));
+      if (noticeError) console.error(noticeError);
+    }
+  }
+
+  if (type === 'payment_request') {
+    const { data: payment } = await db
+      .from('uber_payments').select('amount').eq('ride_id', rideId).eq('payer_user_id', caller.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (!payment) throw new Refusal('Unknown payment');
+    const people = riders.filter((r) => r.status === 'joined').length;
+    context.fare = { total: `$${Number(payment.amount).toFixed(2)}`, share: `$${(Number(payment.amount) / people).toFixed(2)}` };
+  }
+
+  // Nobody wants an email per chat line, and nobody may use this to flood a group.
+  const { data: recent } = await db
+    .from('email_notification_logs').select('notification_type, sent_at').eq('ride_id', rideId).gte('sent_at', new Date(Date.now() - HOUR).toISOString());
+  const chattedJustNow = recent?.some((l) => l.notification_type === 'new_chat_message' && Date.now() - Date.parse(l.sent_at) < CHAT_QUIET_PERIOD);
+  if ((recent?.length ?? 0) >= MAX_PER_RIDE_AND_HOUR || (type === 'new_chat_message' && chattedJustNow)) {
+    return { success: true, sent: 0, failed: 0, skipped: 'recently emailed' };
+  }
+
+  const addresses = others.map((r) => r.profiles?.email).filter((a): a is string => !!a);
+  const path = type === 'ride_deleted' ? '/events' : type === 'payment_request' ? '/my-rides' : `/rides/${rideId}${type === 'new_chat_message' ? '?openChat=true' : ''}`;
+  const result = await sendEmail(addresses, {
+    ...TEMPLATES[type](context),
+    button: { label: type === 'ride_deleted' ? 'See other rides' : type === 'new_chat_message' ? 'Reply in the chat' : 'Open Berkeley Rides', url: siteFor(req) + path },
+  });
+  if (result.skipped) return { success: true, sent: 0, failed: 0, skipped: 'email is not set up' };
+
+  const { error: logError } = await db.from('email_notification_logs').insert({
+    ride_id: rideId,
+    message_id: type === 'new_chat_message' ? messageId : null,
+    recipient_emails: addresses,
+    notification_type: type,
+    success: result.sent,
+    failed_recipients: result.sent ? null : addresses,
+    error_message: result.error ?? null,
+  });
+  if (logError) console.error(logError);
+  return { success: true, sent: result.sent ? addresses.length : 0, failed: result.sent ? 0 : addresses.length };
+});

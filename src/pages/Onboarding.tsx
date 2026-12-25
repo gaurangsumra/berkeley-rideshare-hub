@@ -12,6 +12,7 @@ import { ImportCalendarDialog } from "@/components/ImportCalendarDialog";
 import { Calendar } from "lucide-react";
 import { Database } from "@/integrations/supabase/types";
 import { getInvitePreview, redeemInvite, inviteErrorMessage } from "@/lib/invites";
+import { isBerkeleyEmail } from "@/lib/community";
 
 type Profile = Database['public']['Tables']['profiles']['Row'];
 
@@ -53,6 +54,16 @@ const Onboarding = () => {
       if (!session) {
         navigate("/auth");
         return;
+      }
+
+      // Without an invite or a ride there is nothing here for an outside account.
+      // My Rides says so, before anyone is asked for a photo.
+      if (!token && !isBerkeleyEmail(session.user.email)) {
+        const { data } = await supabase.from('ride_members').select('ride_id').eq('user_id', session.user.id).limit(1);
+        if (!data?.length) {
+          navigate('/my-rides', { replace: true });
+          return;
+        }
       }
 
       let inviteData = null;
@@ -163,7 +174,7 @@ const Onboarding = () => {
       setPhotoUrl(data.photo || null);
 
       // Auto-update is_invited_user flag based on email domain
-      const isExternal = !data.email?.toLowerCase().endsWith('@berkeley.edu');
+      const isExternal = !isBerkeleyEmail(data.email);
       if (data.is_invited_user !== isExternal) {
         await supabase
           .from('profiles')
@@ -185,8 +196,7 @@ const Onboarding = () => {
           return;
         }
 
-        // Otherwise go to calendar step
-        setStep('calendar');
+        finishPhotoStep(data.email);
       }
     } catch (error) {
       toast.error("Failed to load profile");
@@ -249,12 +259,7 @@ const Onboarding = () => {
       setSelectedFile(null);
       toast.success("Profile photo added successfully");
 
-      // If we have an invite, go to invite step, else calendar
-      if (inviteToken && inviteDetails) {
-        setStep('invite');
-      } else {
-        setStep('calendar');
-      }
+      finishPhotoStep(profile.email);
     } catch (error) {
       toast.error("Failed to upload photo");
     } finally {
@@ -262,91 +267,15 @@ const Onboarding = () => {
     }
   };
 
-  const handleCompleteSetup = async () => {
-    // If we are in photo step and have a photo, move to calendar
-    if (step === 'photo' && photoUrl) {
-      if (inviteToken && inviteDetails) {
-        setStep('invite');
-      } else {
-        setStep('calendar');
-      }
-      return;
-    }
-
-    // If we are in calendar step, we can proceed
-
-    try {
-      // Process invite token if present
-      if (inviteToken && inviteDetails) {
-        // If they skipped the invite, we don't process it here.
-        // Just route them to the app.
-        // Check if external user
-        const isExternalUser = !profile.email?.toLowerCase().endsWith('@berkeley.edu');
-
-        // Priority 1 - Check for upcoming rides
-        const { data: upcomingRides } = await supabase
-          .from('ride_members')
-          .select(`
-            ride_id,
-            ride_groups!inner(
-              id,
-              departure_time
-            )
-          `)
-          .eq('user_id', profile.id)
-          .gte('ride_groups.departure_time', new Date().toISOString())
-          .limit(1);
-
-        if (upcomingRides && upcomingRides.length > 0) {
-          navigate('/my-rides');
-          return;
-        }
-
-        // Priority 2 - External users always go to My Rides
-        if (isExternalUser) {
-          navigate('/my-rides');
-          return;
-        }
-
-        // Priority 3 - Berkeley users go to Events (which will be My Events)
-        navigate("/events");
-        return;
-      }
-
-      // Check if external user
-      const isExternalUser = !profile.email?.toLowerCase().endsWith('@berkeley.edu');
-
-      // Priority 1 - Check for upcoming rides
-      const { data: upcomingRides } = await supabase
-        .from('ride_members')
-        .select(`
-          ride_id,
-          ride_groups!inner(
-            id,
-            departure_time
-          )
-        `)
-        .eq('user_id', profile.id)
-        .gte('ride_groups.departure_time', new Date().toISOString())
-        .limit(1);
-
-      if (upcomingRides && upcomingRides.length > 0) {
-        navigate('/my-rides');
-        return;
-      }
-
-      // Priority 2 - External users always go to My Rides
-      if (isExternalUser) {
-        navigate('/my-rides');
-        return;
-      }
-
-      // Priority 3 - Berkeley users go to Events (which will be My Events)
-      navigate("/events");
-    } catch (error) {
-      navigate("/my-rides");
-    }
+  /** After the photo: the invite if there is one, then the calendar. Guests
+   *  cannot add events, so they skip the calendar. */
+  const finishPhotoStep = (email: string) => {
+    if (inviteToken && inviteDetails) setStep('invite');
+    else if (isBerkeleyEmail(email)) setStep('calendar');
+    else navigate('/my-rides');
   };
+
+  const handleCompleteSetup = () => navigate(isBerkeleyEmail(profile?.email) ? '/events' : '/my-rides');
 
   if (!profile) {
     return (
@@ -361,14 +290,14 @@ const Onboarding = () => {
       <div className="w-full max-w-md space-y-6">
         <div className="text-center space-y-4">
           <h2 className="text-3xl font-bold text-primary">
-            {step === 'photo' ? 'Welcome!' : step === 'invite' ? 'Join Ride?' : 'Sync Your Schedule'}
+            {step === 'photo' ? 'Welcome!' : step === 'invite' ? 'Join this ride?' : 'Going somewhere?'}
           </h2>
           <p className="text-muted-foreground">
             {step === 'photo'
               ? 'One last step - add your profile photo'
               : step === 'invite'
                 ? 'You have been invited to a ride!'
-                : 'Import your calendar to find rides for your events'}
+                : 'Add events from your calendar and share the ride'}
           </p>
         </div>
 
@@ -496,13 +425,7 @@ const Onboarding = () => {
               </div>
 
               <Button
-                onClick={() => {
-                  if (inviteToken && inviteDetails) {
-                    setStep('invite');
-                  } else {
-                    setStep('calendar');
-                  }
-                }}
+                onClick={() => finishPhotoStep(profile.email)}
                 disabled={!photoUrl || uploading}
                 size="lg"
                 className="w-full"
@@ -520,9 +443,9 @@ const Onboarding = () => {
         ) : (
           <Card>
             <CardHeader>
-              <CardTitle>Import Calendar</CardTitle>
+              <CardTitle>Import from your calendar</CardTitle>
               <CardDescription>
-                Connect your calendar to automatically find rides for your upcoming events.
+                You choose which events to add. Other students can see the ones you pick.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -530,9 +453,6 @@ const Onboarding = () => {
                 <div className="p-4 bg-primary/10 rounded-full">
                   <Calendar className="w-12 h-12 text-primary" />
                 </div>
-                <p className="text-center text-sm text-muted-foreground">
-                  We'll scan your calendar for events and match you with other students going to the same places.
-                </p>
               </div>
 
               <div className="space-y-3">
@@ -542,7 +462,7 @@ const Onboarding = () => {
                   className="w-full"
                 >
                   <Upload className="w-4 h-4 mr-2" />
-                  Import from .ICS File
+                  Choose events
                 </Button>
 
                 <Button

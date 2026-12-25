@@ -1,74 +1,85 @@
 import { format } from "date-fns";
-import { Calendar, MapPin, Clock } from "lucide-react";
+import { Calendar, Clock, ExternalLink, MapPin, MoreVertical } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import { MoreVertical } from "lucide-react";
+import campanile from "@/assets/campanile-bay.jpg";
 
 interface EventHeroProps {
-  event: {
-    id: string;
-    name: string;
-    description: string | null;
-    destination: string;
-    city: string;
-    date_time: string;
-    created_by: string;
-  };
-  isCreator: boolean;
-  isAdmin: boolean;
-  onEdit: () => void;
-  onDelete: () => void;
+  title: string;
+  startDate: string;
+  place: string | null;
+  description?: string | null;
+  /** The event's own page, for events from the Haas calendar */
+  link?: string;
+  onEdit?: () => void;
+  onDelete?: () => void;
 }
 
-export const EventHero = ({ event, isCreator, isAdmin, onEdit, onDelete }: EventHeroProps) => {
-  const eventDateTime = new Date(event.date_time);
-  
+export const EventHero = ({ title, startDate, place, description, link, onEdit, onDelete }: EventHeroProps) => {
+  const start = new Date(startDate);
+
   return (
-    <div className="relative overflow-hidden rounded-lg bg-gradient-to-br from-primary/20 via-primary/10 to-background border border-primary/20">
-      <div className="absolute inset-0 bg-[url('/src/assets/campanile-bay.jpg')] bg-cover bg-center opacity-10" />
-      
-      <div className="relative p-8 md:p-12">
-        {(isCreator || isAdmin) && (
-          <div className="absolute top-4 right-4">
+    <div className="relative mb-8 overflow-hidden rounded-lg border border-primary/20 bg-gradient-to-br from-primary/20 via-primary/10 to-background">
+      <div className="absolute inset-0 bg-cover bg-center opacity-10" style={{ backgroundImage: `url(${campanile})` }} />
+
+      <div className="relative p-6 md:p-10">
+        <div className="mb-6 flex items-start justify-between gap-4">
+          <h1 className="text-3xl font-bold text-foreground md:text-5xl">{title}</h1>
+          {(onEdit || onDelete) && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="bg-background/80 backdrop-blur-sm" aria-label="Event options">
+                <Button variant="ghost" size="icon" className="shrink-0 bg-background/80" aria-label="Event options">
                   <MoreVertical className="h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={onEdit}>Edit Event</DropdownMenuItem>
+                <DropdownMenuItem onClick={onEdit}>Edit event</DropdownMenuItem>
                 <DropdownMenuItem onClick={onDelete} className="text-destructive">
-                  Delete Event
+                  Delete event
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
-        )}
-        
-        <h1 className="text-4xl md:text-5xl font-bold mb-6 text-foreground">{event.name}</h1>
-        
-        <div className="flex flex-col md:flex-row gap-4 md:gap-8 mb-6">
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Calendar className="h-5 w-5" />
-            <span className="text-lg">{format(eventDateTime, "EEEE, MMMM d, yyyy")}</span>
-          </div>
-          
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Clock className="h-5 w-5" />
-            <span className="text-lg">{format(eventDateTime, "h:mm a")}</span>
-          </div>
-          
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <MapPin className="h-5 w-5" />
-            <span className="text-lg">{event.destination}, {event.city}</span>
-          </div>
+          )}
         </div>
-        
-        {event.description && (
-          <p className="text-muted-foreground text-lg max-w-3xl leading-relaxed">
-            {event.description}
+
+        <div className="flex flex-col gap-3 text-foreground/80 md:flex-row md:flex-wrap md:gap-x-8 md:text-lg">
+          <p className="flex items-center gap-2">
+            <Calendar className="h-5 w-5 shrink-0" aria-hidden="true" />
+            {format(start, "EEEE, MMMM d, yyyy")}
           </p>
+          <p className="flex items-center gap-2">
+            <Clock className="h-5 w-5 shrink-0" aria-hidden="true" />
+            {format(start, "h:mm a")}
+          </p>
+          <p className="flex items-center gap-2">
+            <MapPin className="h-5 w-5 shrink-0" aria-hidden="true" />
+            {place ? (
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline-offset-4 hover:underline"
+              >
+                {place}
+              </a>
+            ) : (
+              "Location on Campus Groups"
+            )}
+          </p>
+        </div>
+
+        {description && <p className="mt-6 line-clamp-6 max-w-3xl whitespace-pre-line leading-relaxed text-foreground/80">{description}</p>}
+
+        {link && (
+          <a
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-4 inline-flex items-center gap-1 text-sm font-medium underline underline-offset-4"
+          >
+            View on Campus Groups
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
         )}
       </div>
     </div>

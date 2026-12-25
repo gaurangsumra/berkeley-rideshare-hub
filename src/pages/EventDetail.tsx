@@ -1,377 +1,190 @@
-import { useState, useEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ArrowLeft, Plus, Users, MessageCircle, Check } from "lucide-react";
+import { useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Plus, Users } from "lucide-react";
 import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
 import { CreateRideDialog } from "@/components/CreateRideDialog";
-import { RideGroupCard } from "@/components/RideGroupCard";
 import { EditEventDialog } from "@/components/EditEventDialog";
 import { EventHero } from "@/components/EventHero";
-import { useUserRole } from "@/hooks/useUserRole";
-import { getTimeWindow, sortTimeWindows } from "@/lib/timeUtils";
+import { useMember } from "@/components/MembersOnly";
 import { Navigation } from "@/components/Navigation";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Checkbox } from "@/components/ui/checkbox";
+import { RideGroupCard } from "@/components/RideGroupCard";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-
-interface Event {
-  id: string;
-  name: string;
-  date_time: string;
-  destination: string;
-  city: string;
-  description: string | null;
-  created_by: string;
-}
-
-interface RideGroup {
-  id: string;
-  departure_time: string;
-  travel_mode: string;
-  meeting_point: string | null;
-  capacity: number;
-  min_capacity: number;
-  created_by: string;
-  event_id: string;
-  ride_members: { user_id: string; role: string | null }[];
-}
-
-interface Attendee {
-  id: string;
-  name: string;
-  photo: string | null;
-  program: string | null;
-}
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useRideUpdates } from "@/hooks/useRideUpdates";
+import { useUserRole } from "@/hooks/useUserRole";
+import { formatPlace } from "@/lib/events";
+import { fetchEvent, initials } from "@/lib/rides";
+import { errorMessage } from "@/lib/utils";
 
 const EventDetail = () => {
-  const { eventId } = useParams();
+  const { eventId = "" } = useParams();
   const navigate = useNavigate();
-  const [event, setEvent] = useState<Event | null>(null);
-  const [rideGroups, setRideGroups] = useState<RideGroup[]>([]);
-  const [otherAttendees, setOtherAttendees] = useState<Attendee[]>([]);
-  const [selectedAttendees, setSelectedAttendees] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [createRideOpen, setCreateRideOpen] = useState(false);
-  const [editEventOpen, setEditEventOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const { isAdmin, loading: roleLoading } = useUserRole();
-  const [deleting, setDeleting] = useState(false);
+  const { userId, isBerkeley } = useMember();
+  const { isAdmin } = useUserRole();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
-  useEffect(() => {
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      if (!session) {
-        navigate("/auth");
-        return;
-      }
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["event", eventId], queryFn: () => fetchEvent(eventId) });
+  useRideUpdates({ eventId }, refetch);
 
-      // Check if user has completed onboarding
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('photo')
-        .eq('id', session.user.id)
-        .single();
-
-      if (!profileData?.photo) {
-        navigate("/onboarding");
-        return;
-      }
-
-      setCurrentUserId(session.user.id);
-      fetchEventData();
-    });
-  }, [eventId, navigate]);
-
-  const fetchEventData = async () => {
-    if (!eventId) return;
-
-    try {
-      const [eventRes, ridesRes, accessRes] = await Promise.all([
-        supabase.from('events').select('*').eq('id', eventId).single(),
-        supabase
-          .from('ride_groups')
-          .select(`
-            *,
-            ride_members (user_id, role)
-          `)
-          .eq('event_id', eventId),
-        supabase
-          .from('event_access')
-          .select('user_id, profiles:user_id(id, name, photo, program)')
-          .eq('event_id', eventId)
-      ]);
-
-      if (eventRes.error) throw eventRes.error;
-      if (ridesRes.error) throw ridesRes.error;
-
-      setEvent(eventRes.data);
-      setRideGroups(ridesRes.data || []);
-
-      // Filter attendees who are NOT in any ride group
-      const rideMemberIds = new Set<string>();
-      ridesRes.data?.forEach(group => {
-        group.ride_members.forEach(m => rideMemberIds.add(m.user_id));
-      });
-
-      const attendees = accessRes.data
-        ?.map((a: any) => a.profiles)
-        .filter((p: any) => p && !rideMemberIds.has(p.id) && p.id !== currentUserId) || []; // Exclude self if not in group? Or include?
-      // If I am not in a group, I should see myself? No, I see "Other Attendees".
-
-      setOtherAttendees(attendees);
-
-    } catch (error) {
-      toast.error("Failed to load event details");
-    } finally {
-      setLoading(false);
+  const handleDelete = async () => {
+    const { data: deleted, error } = await supabase.from("events").delete().eq("id", eventId).select("id");
+    if (error || deleted.length === 0) {
+      toast.error(errorMessage(error, "Could not delete this event"));
+      return;
     }
+    toast.success("Event deleted");
+    navigate("/events");
   };
 
-  const handleDeleteEvent = async () => {
-    if (!eventId) return;
-
-    setDeleting(true);
-    try {
-      const { error } = await supabase
-        .from('events')
-        .delete()
-        .eq('id', eventId);
-
-      if (error) throw error;
-
-      toast.success("Event deleted successfully");
-      navigate("/events");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to delete event");
-    } finally {
-      setDeleting(false);
-      setDeleteDialogOpen(false);
-    }
-  };
-
-  const handleCreateGroupWithAttendees = async () => {
-    if (selectedAttendees.length === 0) return;
-
-    // Open create dialog but maybe pre-fill invitees?
-    // For now, just open the dialog and let them handle it, 
-    // or ideally we create the group and invite them automatically.
-    // The requirement says "invite up to four people to create a new ride group".
-    // So we should probably create the group and then add them as members (or invited).
-    // But CreateRideDialog handles creation.
-    // Let's just open CreateRideDialog and pass the selected IDs?
-    // CreateRideDialog doesn't support pre-selected invitees yet.
-    // I'll just open it for now and show a toast.
-    // Or better, I'll modify CreateRideDialog later to accept invitees.
-    // For this task, I'll just open the dialog.
-    setCreateRideOpen(true);
-    toast.info(`Create a group to invite ${selectedAttendees.length} people!`);
-  };
-
-  const toggleAttendeeSelection = (userId: string) => {
-    setSelectedAttendees(prev =>
-      prev.includes(userId)
-        ? prev.filter(id => id !== userId)
-        : [...prev, userId]
-    );
-  };
-
-  const canModifyEvent = event && currentUserId && (
-    event.created_by === currentUserId || isAdmin
-  );
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="animate-pulse">Loading...</div>
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <div className="animate-pulse text-muted-foreground">Loading...</div>
       </div>
     );
   }
 
-  if (!event) {
+  if (!data) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="text-center">
-          <p className="text-muted-foreground">Event not found</p>
-          <Button onClick={() => navigate("/events")} className="mt-4">
-            Back to Events
+      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-center">
+        <div>
+          <p className="text-muted-foreground">{isError ? "This event didn't load." : "This event doesn't exist any more."}</p>
+          <Button onClick={() => (isError ? refetch() : navigate("/events"))} className="mt-4">
+            {isError ? "Try again" : "See all events"}
           </Button>
         </div>
+        <Navigation />
       </div>
     );
   }
 
-  // Group rides by time windows
-  const groupedRides = rideGroups.reduce((acc, ride) => {
-    const window = getTimeWindow(new Date(ride.departure_time));
-    if (!acc[window]) acc[window] = [];
-    acc[window].push(ride);
-    return acc;
-  }, {} as Record<string, RideGroup[]>);
-
-  const sortedWindows = sortTimeWindows(Object.keys(groupedRides));
+  const { event, rides, waiting } = data;
+  const canEdit = isAdmin || event.created_by === userId;
+  const isOver = Date.parse(event.date_time) < Date.now();
+  const canOffer = isBerkeley && !isOver;
+  const others = waiting.filter((person) => person.id !== userId);
 
   return (
-    <div className="min-h-screen bg-background pb-20 pt-6">
-      <div className="container mx-auto px-4 py-6 max-w-4xl">
-        <Button
-          variant="ghost"
-          onClick={() => navigate("/events")}
-          className="mb-4"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Events
+    <div className="min-h-screen bg-background pb-24">
+      <div className="container mx-auto max-w-4xl px-4 py-6">
+        <Button variant="ghost" onClick={() => navigate(isBerkeley ? "/events" : "/my-rides")} className="mb-4 -ml-3">
+          <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+          {isBerkeley ? "All events" : "My rides"}
         </Button>
 
         <EventHero
-          event={event}
-          isCreator={event.created_by === currentUserId}
-          isAdmin={isAdmin}
-          onEdit={() => setEditEventOpen(true)}
-          onDelete={() => setDeleteDialogOpen(true)}
+          title={event.name}
+          startDate={event.date_time}
+          place={formatPlace(event.destination, event.city)}
+          description={event.description}
+          onEdit={canEdit ? () => setEditOpen(true) : undefined}
+          onDelete={canEdit ? () => setDeleteOpen(true) : undefined}
         />
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
-          <h2 className="text-2xl font-bold text-primary">Ride Groups</h2>
-          <Button onClick={() => setCreateRideOpen(true)}>
-            <Plus className="w-4 h-4 mr-2" />
-            Create Ride
-          </Button>
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <h2 className="text-2xl font-bold text-primary">Rides</h2>
+          {canOffer && rides.length > 0 && (
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+              Offer a ride
+            </Button>
+          )}
         </div>
 
-        {rideGroups.length === 0 ? (
+        {rides.length === 0 ? (
           <Card className="mb-8">
-            <CardContent className="text-center py-12">
-              <Users className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
-              <p className="text-muted-foreground mb-4">No ride groups yet</p>
-              <Button onClick={() => setCreateRideOpen(true)}>
-                <Plus className="w-4 h-4 mr-2" />
-                Create the first ride group
-              </Button>
+            <CardContent className="py-12 text-center">
+              <Users className="mx-auto mb-4 h-12 w-12 text-muted-foreground" aria-hidden="true" />
+              <p className="mb-4 text-muted-foreground">{isOver ? "Nobody shared a ride to this one." : "Nobody has offered a ride yet."}</p>
+              {canOffer && (
+                <Button onClick={() => setCreateOpen(true)}>
+                  <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Offer the first ride
+                </Button>
+              )}
             </CardContent>
           </Card>
         ) : (
-          <div className="space-y-8 mb-12">
-            {sortedWindows.map((window) => (
-              <div key={window} className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <div className="h-px flex-1 bg-border" />
-                  <h3 className="text-lg font-semibold text-muted-foreground px-4">
-                    {window}
-                  </h3>
-                  <div className="h-px flex-1 bg-border" />
-                </div>
-                <div className="space-y-4">
-                  {groupedRides[window]
-                    .sort((a, b) => new Date(a.departure_time).getTime() - new Date(b.departure_time).getTime())
-                    .map((group) => (
-                      <RideGroupCard
-                        key={group.id}
-                        rideGroup={group}
-                        currentUserId={currentUserId}
-                        onUpdate={fetchEventData}
-                        isAdmin={isAdmin}
-                        event={event}
-                      />
-                    ))}
-                </div>
-              </div>
+          <div className="mb-10 space-y-4">
+            {rides.map((ride) => (
+              <RideGroupCard key={ride.id} ride={ride} userId={userId} onChange={refetch} />
             ))}
           </div>
         )}
 
-        {/* Other Attendees Section */}
-        {otherAttendees.length > 0 && (
-          <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <h2 className="text-xl font-bold text-primary">Other Attendees</h2>
-              {selectedAttendees.length > 0 && (
-                <Button onClick={handleCreateGroupWithAttendees} size="sm">
-                  Create Group with ({selectedAttendees.length})
-                </Button>
-              )}
+        {canOffer && others.length > 0 && (
+          <section className="space-y-3">
+            <div>
+              <h2 className="text-xl font-bold text-primary">Going, but no ride yet</h2>
+              <p className="text-sm text-muted-foreground">Tick people to invite them to a ride you offer.</p>
             </div>
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base font-medium">
-                  People going to this event (not in a group yet)
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {otherAttendees.map((attendee) => (
-                    <div
-                      key={attendee.id}
-                      className={`flex items-center gap-3 p-3 rounded-lg border transition-colors cursor-pointer ${selectedAttendees.includes(attendee.id) ? 'bg-primary/5 border-primary' : 'hover:bg-muted/50'
-                        }`}
-                      onClick={() => toggleAttendeeSelection(attendee.id)}
-                    >
-                      <Checkbox
-                        checked={selectedAttendees.includes(attendee.id)}
-                        onCheckedChange={() => toggleAttendeeSelection(attendee.id)}
-                      />
-                      <Avatar>
-                        <AvatarImage src={attendee.photo || undefined} />
-                        <AvatarFallback>{attendee.name[0]}</AvatarFallback>
-                      </Avatar>
-                      <div>
-                        <p className="font-medium text-sm">{attendee.name}</p>
-                        <p className="text-xs text-muted-foreground">{attendee.program || 'Student'}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {others.map((person) => (
+                <label
+                  key={person.id}
+                  className="flex cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 transition-colors hover:bg-primary/5 has-[[data-state=checked]]:border-primary"
+                >
+                  <Checkbox
+                    checked={selected.includes(person.id)}
+                    onCheckedChange={(on) => setSelected((ids) => (on ? [...ids, person.id] : ids.filter((id) => id !== person.id)))}
+                  />
+                  <Avatar className="h-9 w-9">
+                    <AvatarImage src={person.photo || undefined} alt="" />
+                    <AvatarFallback>{initials(person.name)}</AvatarFallback>
+                  </Avatar>
+                  <span>
+                    <span className="block text-sm font-medium">{person.name}</span>
+                    <span className="block text-xs text-muted-foreground">{person.program || "Student"}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {selected.length > 0 && (
+              <Button onClick={() => setCreateOpen(true)}>
+                Offer a ride to {selected.length} {selected.length === 1 ? "person" : "people"}
+              </Button>
+            )}
+          </section>
         )}
       </div>
 
       <CreateRideDialog
-        open={createRideOpen}
-        onOpenChange={setCreateRideOpen}
-        eventId={eventId!}
+        open={createOpen}
+        onOpenChange={setCreateOpen}
         eventDate={event.date_time}
-        onRideCreated={fetchEventData}
-        initialInvitees={selectedAttendees}
+        getEventId={async () => event.id}
+        invitees={selected}
+        onRideCreated={() => {
+          setSelected([]);
+          refetch();
+        }}
       />
+      <EditEventDialog open={editOpen} onOpenChange={setEditOpen} event={event} onEventUpdated={refetch} />
 
-      {event && (
-        <EditEventDialog
-          open={editEventOpen}
-          onOpenChange={setEditEventOpen}
-          event={event}
-          onEventUpdated={fetchEventData}
-        />
-      )}
-
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Event</AlertDialogTitle>
+            <AlertDialogTitle>Delete {event.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete "{event?.name}"? This action cannot be undone.
-              All ride groups associated with this event will also be deleted.
+              {rides.length > 0
+                ? `This also cancels ${rides.length === 1 ? "its ride" : `its ${rides.length} rides`} and tells the people in them. It cannot be undone.`
+                : "This cannot be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDeleteEvent}
-              disabled={deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleting ? "Deleting..." : "Delete"}
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+              Delete event
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

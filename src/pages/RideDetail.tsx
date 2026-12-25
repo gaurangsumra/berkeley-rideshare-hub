@@ -1,698 +1,337 @@
-import { useState, useEffect } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { format } from "date-fns";
+import { ArrowLeft, CheckCircle, Clock, DollarSign, MapPin, MessageCircle, Pencil, Share2, UserPlus, Users } from "lucide-react";
+import { toast } from "sonner";
+import { AttendanceSurveyDialog } from "@/components/AttendanceSurveyDialog";
+import { EditRideDialog } from "@/components/EditRideDialog";
+import { FareCard } from "@/components/FareCard";
+import { InviteDialog } from "@/components/InviteDialog";
+import { MeetingPointVoting } from "@/components/MeetingPointVoting";
+import { useMember } from "@/components/MembersOnly";
+import { Navigation } from "@/components/Navigation";
+import { PostRidePaymentDialog } from "@/components/PostRidePaymentDialog";
+import { RideGroupChat } from "@/components/RideGroupChat";
+import { RiderRow } from "@/components/RiderRow";
+import { ShareRideDetails } from "@/components/ShareRideDetails";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { ArrowLeft, Clock, Users, MapPin, MessageCircle, Share2, DollarSign, UserPlus, Trash2, Pencil } from "lucide-react";
-import { toast } from "sonner";
-import { format } from "date-fns";
-import { RideGroupChat } from "@/components/RideGroupChat";
-import { MeetingPointVoting } from "@/components/MeetingPointVoting";
-import { ShareRideDetails } from "@/components/ShareRideDetails";
-import { UberPaymentDialog } from "@/components/UberPaymentDialog";
-import { InviteDialog } from "@/components/InviteDialog";
-import { AttendanceSurveyDialog } from "@/components/AttendanceSurveyDialog";
-import { RatingBadge } from "@/components/RatingBadge";
-import { Navigation } from "@/components/Navigation";
-import { EditRideDialog } from "@/components/EditRideDialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { useRideUpdates } from "@/hooks/useRideUpdates";
+import { useUserRole } from "@/hooks/useUserRole";
+import { formatPlace } from "@/lib/events";
+import { cancelRide, fetchRide, hasLeft, isCarpool, joinRide, leaveRide, seatsLabel } from "@/lib/rides";
+import { errorMessage } from "@/lib/utils";
 
-interface RideGroup {
-  id: string;
-  departure_time: string;
-  travel_mode: string;
-  meeting_point: string | null;
-  capacity: number;
-  min_capacity: number;
-  event_id: string;
-  created_by: string;
-}
-
-interface Event {
-  id: string;
-  name: string;
-  date_time: string;
-  destination: string;
-  city: string;
-}
-
-interface Member {
-  id: string;
-  name: string;
-  photo: string | null;
-  program: string;
-  role: string | null;
-}
+type Panel = "chat" | "vote" | "share" | "invite" | "fare" | "attendance" | "edit" | "leave" | "cancel" | null;
 
 const RideDetail = () => {
-  const { rideId } = useParams();
+  const { rideId = "" } = useParams();
   const navigate = useNavigate();
-  const [ride, setRide] = useState<RideGroup | null>(null);
-  const [event, setEvent] = useState<Event | null>(null);
-  const [members, setMembers] = useState<Member[]>([]);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [showChat, setShowChat] = useState(false);
-  const [showVoting, setShowVoting] = useState(false);
-  const [showShare, setShowShare] = useState(false);
-  const [showPayment, setShowPayment] = useState(false);
-  const [showInvite, setShowInvite] = useState(false);
-  const [showAttendance, setShowAttendance] = useState(false);
-  const [showLeaveDialog, setShowLeaveDialog] = useState(false);
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [showEditDialog, setShowEditDialog] = useState(false);
-  const [leaderMeetingPoint, setLeaderMeetingPoint] = useState<string | null>(null);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const { userId } = useMember();
+  const { isAdmin } = useUserRole();
+  const [panel, setPanel] = useState<Panel>(null);
+  const [busy, setBusy] = useState(false);
 
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["ride", rideId], queryFn: () => fetchRide(rideId) });
+  useRideUpdates({ rideId }, refetch);
+
+  const me = data?.ride.riders.find((r) => r.id === userId);
+  const isMember = me?.status === "joined";
+
+  // Links in notifications and emails open the chat directly.
+  const wantsChat = params.get("openChat") === "true";
   useEffect(() => {
-    checkAuthAndFetch();
-  }, [rideId, navigate]);
+    if (!wantsChat || !isMember) return;
+    setPanel("chat");
+    setParams({}, { replace: true });
+  }, [wantsChat, isMember, setParams]);
 
-  useEffect(() => {
-    if (rideId) {
-      fetchLeaderMeetingPoint();
-      const channel = supabase
-        .channel(`meeting_votes_${rideId}`)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'meeting_votes', filter: `ride_id=eq.${rideId}` },
-          () => fetchLeaderMeetingPoint()
-        )
-        .subscribe();
-
-      return () => {
-        supabase.removeChannel(channel);
-      };
-    }
-  }, [rideId]);
-
-  const checkAuthAndFetch = async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      navigate("/auth");
-      return;
-    }
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('photo')
-      .eq('id', session.user.id)
-      .single();
-
-    if (!profile?.photo) {
-      navigate("/onboarding");
-      return;
-    }
-
-    setCurrentUserId(session.user.id);
-    fetchRideData();
-  };
-
-  const fetchRideData = async () => {
-    if (!rideId) return;
-
-    try {
-      const { data: rideData, error: rideError } = await supabase
-        .from('ride_groups')
-        .select('*')
-        .eq('id', rideId)
-        .single();
-
-      if (rideError) throw rideError;
-      if (!rideData) {
-        toast.error("Ride not found");
-        navigate("/events");
-        return;
-      }
-
-      setRide(rideData);
-
-      const { data: eventData } = await supabase
-        .from('events')
-        .select('*')
-        .eq('id', rideData.event_id)
-        .single();
-
-      if (eventData) setEvent(eventData);
-
-      const { data: memberData } = await supabase
-        .from('ride_members')
-        .select('user_id, role')
-        .eq('ride_id', rideId);
-
-      if (memberData) {
-        const memberIds = memberData.map(m => m.user_id);
-        const { data: profiles } = await supabase
-          .from('public_profiles')
-          .select('*')
-          .in('id', memberIds);
-
-        if (profiles) {
-          const membersWithRoles = profiles.map(p => {
-            const memberRole = memberData.find(m => m.user_id === p.id)?.role;
-            return { ...p, role: memberRole || null };
-          });
-          setMembers(membersWithRoles);
-        }
-      }
-    } catch (error) {
-      toast.error("Failed to load ride details");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Auto-open chat if openChat query parameter is present
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('openChat') === 'true' && currentUserId && members.some(m => m.id === currentUserId)) {
-      setShowChat(true);
-      // Clean up the URL
-      window.history.replaceState({}, '', `/rides/${rideId}`);
-    }
-  }, [members, currentUserId, rideId]);
-
-  const fetchLeaderMeetingPoint = async () => {
-    if (!rideId) return;
-
-    try {
-      const { data, error } = await supabase
-        .from('meeting_votes')
-        .select('vote_option')
-        .eq('ride_id', rideId);
-
-      if (error) throw error;
-
-      const counts: Record<string, number> = {};
-      data?.forEach(v => {
-        counts[v.vote_option] = (counts[v.vote_option] || 0) + 1;
-      });
-
-      const entries = Object.entries(counts);
-      if (entries.length === 0) {
-        setLeaderMeetingPoint(null);
-        return;
-      }
-
-      const maxVotes = Math.max(...entries.map(([_, count]) => count));
-      const winners = entries
-        .filter(([_, count]) => count === maxVotes)
-        .map(([option]) => option)
-        .sort();
-
-      setLeaderMeetingPoint(winners.join(' OR '));
-    } catch (error) {
-      // Failed to fetch leader meeting point
-    }
-  };
-
-  const handleJoinRide = async () => {
-    if (!currentUserId || !ride) return;
-
-    try {
-      setActionLoading(true);
-
-      // Check if user is already in another ride for this event
-      const { data: existingMembership } = await supabase
-        .from('ride_members')
-        .select(`
-          ride_id,
-          ride_groups!inner(
-            id,
-            event_id,
-            travel_mode,
-            departure_time
-          )
-        `)
-        .eq('user_id', currentUserId)
-        .eq('status', 'joined')
-        .eq('ride_groups.event_id', ride.event_id)
-        .neq('ride_id', ride.id);
-
-      if (existingMembership && existingMembership.length > 0) {
-        const existingRide = existingMembership[0].ride_groups;
-        toast.error(
-          `You're already in a ride group for this event (departing at ${format(new Date(existingRide.departure_time), 'h:mm a')}). Please leave that group first.`,
-          { duration: 5000 }
-        );
-        setActionLoading(false);
-        return;
-      }
-
-      const isCarpool = ride.travel_mode === 'Carpool (Student Driver)';
-      const role = isCarpool ? 'rider' : null;
-
-      const { error } = await supabase.from('ride_members').insert({
-        ride_id: ride.id,
-        user_id: currentUserId,
-        status: 'joined',
-        role: role,
-      });
-
-      if (error) throw error;
-
-      toast.success("Joined ride group!");
-      fetchRideData();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to join ride");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleLeaveRide = async () => {
-    if (!currentUserId || !ride) return;
-
-    try {
-      setActionLoading(true);
-
-      const { error } = await supabase
-        .from('ride_members')
-        .delete()
-        .eq('ride_id', ride.id)
-        .eq('user_id', currentUserId);
-
-      if (error) throw error;
-
-      toast.success("Left ride group");
-      setShowLeaveDialog(false);
-      fetchRideData();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to leave ride");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleDeleteRide = async () => {
-    if (!ride) return;
-
-    try {
-      setActionLoading(true);
-
-      const { error: memberError } = await supabase
-        .from('ride_members')
-        .delete()
-        .eq('ride_id', ride.id);
-
-      if (memberError) throw memberError;
-
-      const { error } = await supabase
-        .from('ride_groups')
-        .delete()
-        .eq('id', ride.id);
-
-      if (error) throw error;
-
-      toast.success("Ride group deleted");
-      navigate(`/events/${event?.id || ''}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to delete ride group");
-    } finally {
-      setActionLoading(false);
-      setShowDeleteDialog(false);
-    }
-  };
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center pb-20">
-        <div className="animate-pulse">Loading...</div>
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <div className="animate-pulse text-muted-foreground">Loading...</div>
       </div>
     );
   }
 
-  if (!ride || !event) {
+  if (!data) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center pb-20">
-        <div className="text-center">
-          <p className="text-muted-foreground">Ride not found</p>
-          <Button onClick={() => navigate("/events")} className="mt-4">
-            Back to Events
+      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-center">
+        <div>
+          <p className="text-muted-foreground">{isError ? "This ride didn't load." : "This ride was cancelled, or you don't have access to it."}</p>
+          <Button onClick={() => (isError ? refetch() : navigate("/my-rides"))} className="mt-4">
+            {isError ? "Try again" : "Go to my rides"}
           </Button>
         </div>
+        <Navigation />
       </div>
     );
   }
 
-  const isMember = currentUserId && members.some(m => m.id === currentUserId);
-  const isDriver = currentUserId && members.some(m => m.id === currentUserId && m.role === 'driver');
-  const isFull = members.length >= ride.capacity;
-  const canDeleteRide = members.length <= 1 && isMember;
-  const isCreator = currentUserId === ride.created_by;
-  const isCarpool = ride.travel_mode === 'Carpool (Student Driver)';
-  const driver = members.find(m => m.role === 'driver');
-  const passengerCount = members.filter(m => m.role !== 'driver').length;
+  const { ride, event, fares } = data;
+  const left = hasLeft(ride);
+  const full = ride.riders.length >= ride.capacity;
+  const isDriver = me?.role === "driver";
+  const canManage = ride.created_by === userId || isAdmin;
+  const place = formatPlace(event.destination, event.city);
+  const joined = ride.riders.filter((r) => r.status === "joined");
+  const closeOn = (name: Panel) => (open: boolean) => setPanel(open ? name : null);
+
+  const act = async (action: () => Promise<void>, done: string, failed: string) => {
+    setBusy(true);
+    try {
+      await action();
+      toast.success(done);
+      return true;
+    } catch (error) {
+      toast.error(errorMessage(error, failed), { duration: 5000 });
+      return false;
+    } finally {
+      setBusy(false);
+      setPanel(null);
+      refetch();
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background pb-24">
       <Navigation />
-      
-      <div className="container mx-auto px-4 py-6 max-w-4xl">
-        <Button
-          variant="ghost"
-          onClick={() => navigate(`/events/${event.id}`)}
-          className="mb-4"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Event
+
+      <div className="container mx-auto max-w-4xl space-y-6 px-4 py-6">
+        <Button variant="ghost" onClick={() => navigate(`/events/${event.id}`)} className="-mb-2 -ml-3">
+          <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+          Back to event
         </Button>
 
-        {/* Event Context */}
-        <Card className="mb-6 bg-gradient-to-br from-primary/10 to-accent/10">
-          <CardContent className="pt-6">
-            <div className="flex items-start justify-between mb-2">
-              <div>
-                <h1 className="text-2xl font-bold text-primary mb-1">{event.name}</h1>
-                <p className="text-muted-foreground">{event.destination}, {event.city}</p>
-              </div>
-              <Badge variant="secondary">
-                {format(new Date(event.date_time), 'MMM d, yyyy')}
-              </Badge>
+        <Card className="bg-gradient-to-br from-primary/10 to-accent/10">
+          <CardContent className="flex flex-wrap items-start justify-between gap-3 pt-6">
+            <div>
+              <h1 className="mb-1 text-2xl font-bold text-primary">{event.name}</h1>
+              {place && <p className="text-muted-foreground">{place}</p>}
             </div>
+            <Badge variant="secondary">{format(new Date(event.date_time), "EEE, MMM d, h:mm a")}</Badge>
           </CardContent>
         </Card>
 
-        {/* Ride Details */}
-        <Card className="mb-6">
-          <CardContent className="pt-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <Clock className="w-5 h-5 text-primary" />
-                <div>
-                  <p className="text-sm text-muted-foreground">Departure Time</p>
-                  <p className="font-semibold">{format(new Date(ride.departure_time), 'h:mm a')}</p>
-                </div>
-              </div>
-              <Badge variant={ride.travel_mode.includes('Rideshare') ? 'default' : 'secondary'}>
-                {ride.travel_mode.includes('Rideshare') ? 'Rideshare (Uber/Lyft)' : 'Carpool'}
-              </Badge>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <Users className="w-5 h-5 text-primary" />
-              <div>
-                <p className="text-sm text-muted-foreground">Capacity</p>
-                <p className="font-semibold">
-                  {isCarpool 
-                    ? `${passengerCount} passenger${passengerCount !== 1 ? 's' : ''} + driver`
-                    : `${members.length}/${ride.capacity} members`
-                  }
-                </p>
+        <Card>
+          <CardContent className="space-y-4 pt-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="flex items-center gap-3 text-lg font-semibold">
+                <Clock className="h-5 w-5 text-primary" aria-hidden="true" />
+                {left ? "Left" : "Leaves"} {format(new Date(ride.departure_time), "EEEE 'at' h:mm a")}
+              </p>
+              <div className="flex gap-2">
+                <Badge variant={isCarpool(ride) ? "secondary" : "default"}>{isCarpool(ride) ? "Carpool" : "Uber or Lyft"}</Badge>
+                {!left && (
+                  <Badge variant="outline">
+                    <Users className="mr-1 h-3 w-3" aria-hidden="true" />
+                    {seatsLabel(ride)}
+                  </Badge>
+                )}
               </div>
             </div>
 
-            {(leaderMeetingPoint || ride.meeting_point) && (
-              <div className="flex items-start gap-3 p-3 bg-primary/5 rounded-lg">
-                <MapPin className="w-5 h-5 text-primary mt-0.5" />
-                <div>
-                  <p className="text-sm text-muted-foreground mb-1">Meeting Point</p>
-                  <a 
-                    href={`https://www.google.com/maps?q=${encodeURIComponent(leaderMeetingPoint ?? ride.meeting_point ?? '')}`}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-primary/5 p-3">
+              <p className="flex items-center gap-3">
+                <MapPin className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+                {ride.meeting_point ? (
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${ride.meeting_point}, Berkeley, CA`)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-semibold hover:underline text-primary"
+                    className="font-semibold text-primary underline-offset-4 hover:underline"
                   >
-                    {leaderMeetingPoint ?? ride.meeting_point}
+                    {ride.meeting_point}
                   </a>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                ) : (
+                  <span className="text-muted-foreground">No meeting point yet</span>
+                )}
+              </p>
+              {isMember && !left && (
+                <Button variant="outline" size="sm" onClick={() => setPanel("vote")}>
+                  Vote
+                </Button>
+              )}
+            </div>
 
-        {/* Driver Section */}
-        {isCarpool && driver && (
-          <Card className="mb-6">
-            <CardContent className="pt-6">
-              <p className="text-xs font-medium text-muted-foreground mb-3">DRIVER</p>
-              <Link to={`/users/${driver.id}`} className="flex items-center gap-3 hover:bg-accent/50 p-2 rounded-lg transition-colors">
-                <Avatar className="w-12 h-12 border-2 border-primary">
-                  <AvatarImage src={driver.photo || undefined} />
-                  <AvatarFallback>{driver.name[0]}</AvatarFallback>
-                </Avatar>
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <p className="font-semibold">{driver.name}</p>
-                    <RatingBadge userId={driver.id} size="small" />
-                  </div>
-                  <p className="text-sm text-muted-foreground">{driver.program}</p>
-                </div>
-              </Link>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Members Section */}
-        <Card className="mb-6">
-          <CardContent className="pt-6">
-            <p className="text-sm font-medium mb-3">
-              {isCarpool ? 'Passengers:' : 'Members:'}
-            </p>
-            <div className="space-y-2">
-              {members.filter(m => !isCarpool || m.id !== driver?.id).map((member) => (
-                <Link
-                  key={member.id}
-                  to={`/users/${member.id}`}
-                  className="flex items-center gap-3 hover:bg-accent/50 p-2 rounded-lg transition-colors"
-                >
-                  <Avatar className="w-10 h-10">
-                    <AvatarImage src={member.photo || undefined} />
-                    <AvatarFallback>
-                      {member.name.split(' ').map(n => n[0]).join('')}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2">
-                      <p className="font-medium">{member.name}</p>
-                      <RatingBadge userId={member.id} size="small" />
-                    </div>
-                    <p className="text-xs text-muted-foreground">{member.program}</p>
-                  </div>
-                </Link>
+            <div className="-mx-2">
+              {ride.riders.map((rider) => (
+                <RiderRow key={rider.id} rider={rider} isMe={rider.id === userId} />
               ))}
             </div>
           </CardContent>
         </Card>
 
-        {/* Action Buttons */}
-        <div className="space-y-3">
-          {!isMember && !isFull && (
-            <Button 
-              onClick={handleJoinRide} 
-              disabled={actionLoading}
-              className="w-full"
-              size="lg"
-            >
-              Join Ride
-            </Button>
-          )}
+        {isMember && fares.map((fare) => <FareCard key={fare.id} fare={fare} riders={ride.riders} userId={userId} />)}
 
-          {isMember && (
-            <>
-              {isCreator && (
-                <Button
-                  onClick={() => setShowEditDialog(true)}
-                  variant="outline"
-                  className="w-full"
-                  size="lg"
-                >
-                  <Pencil className="w-4 h-4 mr-2" />
-                  Edit Ride Details
-                </Button>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <Button
-                  onClick={() => setShowVoting(true)}
-                  variant="outline"
-                  size="lg"
-                >
-                  <MapPin className="w-4 h-4 mr-2" />
-                  Vote Meeting Point
+        {me?.status === "invited" && !left && (
+          <Card className="border-accent">
+            <CardContent className="space-y-3 pt-6">
+              <p className="font-semibold">You're invited to this ride</p>
+              <div className="flex gap-2">
+                <Button disabled={busy} className="flex-1" onClick={() => act(() => joinRide(ride, userId), "You're in", "Could not join this ride")}>
+                  Accept
                 </Button>
                 <Button
-                  onClick={() => setShowChat(true)}
+                  disabled={busy}
                   variant="outline"
-                  size="lg"
+                  onClick={async () => {
+                    if (await act(() => leaveRide(ride.id, userId), "Invite declined", "Could not decline the invite")) navigate(`/events/${event.id}`);
+                  }}
                 >
-                  <MessageCircle className="w-4 h-4 mr-2" />
-                  Group Chat
+                  Decline
                 </Button>
               </div>
+            </CardContent>
+          </Card>
+        )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <Button
-                  onClick={() => setShowShare(true)}
-                  variant="outline"
-                >
-                  <Share2 className="w-4 h-4 mr-2" />
-                  Share
-                </Button>
-                <Button
-                  onClick={() => setShowInvite(true)}
-                  variant="outline"
-                >
-                  <UserPlus className="w-4 h-4 mr-2" />
+        {!me && !left && !full && (
+          <Button size="lg" className="w-full" disabled={busy} onClick={() => act(() => joinRide(ride, userId), "You're in. Say hello in the group chat.", "Could not join this ride")}>
+            {busy ? "Joining..." : "Join ride"}
+          </Button>
+        )}
+
+        {isMember && (
+          <div className="space-y-3">
+            <Button size="lg" className="w-full" onClick={() => setPanel("chat")}>
+              <MessageCircle className="mr-2 h-4 w-4" aria-hidden="true" />
+              Group chat
+            </Button>
+
+            <div className="grid grid-cols-2 gap-3">
+              <Button variant="outline" onClick={() => setPanel("share")}>
+                <Share2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                Share details
+              </Button>
+              {!left && !full && (
+                <Button variant="outline" onClick={() => setPanel("invite")}>
+                  <UserPlus className="mr-2 h-4 w-4" aria-hidden="true" />
                   Invite
                 </Button>
+              )}
+              {ride.riders.length > 1 && fares.length === 0 && (
+                <Button variant="outline" onClick={() => setPanel("fare")}>
+                  <DollarSign className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {isCarpool(ride) ? "Split the gas" : "Split the fare"}
+                </Button>
+              )}
+              {left && (
+                <Button variant="outline" onClick={() => setPanel("attendance")}>
+                  <CheckCircle className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Who came?
+                </Button>
+              )}
+              {canManage && !left && (
+                <Button variant="outline" onClick={() => setPanel("edit")}>
+                  <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Edit
+                </Button>
+              )}
+            </div>
+
+            {!left && (
+              <div className="flex justify-center gap-2 pt-2">
+                {!isDriver && (
+                  <Button variant="ghost" className="text-muted-foreground" onClick={() => setPanel("leave")}>
+                    Leave this ride
+                  </Button>
+                )}
+                {canManage && (
+                  <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setPanel("cancel")}>
+                    Cancel the ride
+                  </Button>
+                )}
               </div>
+            )}
+          </div>
+        )}
 
-              {ride.travel_mode.includes('Rideshare') && (
-                <Button
-                  onClick={() => setShowPayment(true)}
-                  variant="outline"
-                  className="w-full"
-                >
-                  <DollarSign className="w-4 h-4 mr-2" />
-                  Rideshare Payment
-                </Button>
-              )}
-
-              {isDriver ? (
-                <Button
-                  variant="outline"
-                  disabled
-                  className="w-full"
-                  title="As the driver, you cannot leave. Delete the ride group instead."
-                >
-                  Driver Cannot Leave
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => setShowLeaveDialog(true)}
-                  variant="outline"
-                  disabled={actionLoading}
-                  className="w-full"
-                >
-                  Leave Ride
-                </Button>
-              )}
-
-              {canDeleteRide && (
-                <Button
-                  onClick={() => setShowDeleteDialog(true)}
-                  variant="destructive"
-                  className="w-full"
-                >
-                  <Trash2 className="w-4 h-4 mr-2" />
-                  Delete Ride Group
-                </Button>
-              )}
-            </>
-          )}
-        </div>
+        {!isMember && (
+          <p className="text-center text-sm text-muted-foreground">
+            <Link to={`/events/${event.id}`} className="underline underline-offset-4">
+              See every ride to {event.name}
+            </Link>
+          </p>
+        )}
       </div>
 
-      {/* Dialogs */}
-      <RideGroupChat
-        open={showChat}
-        onOpenChange={setShowChat}
-        rideId={ride.id}
-        rideName={`${event.name} - ${format(new Date(ride.departure_time), 'h:mm a')}`}
-      />
-
-      {showVoting && (
-        <MeetingPointVoting
-          rideId={ride.id}
-          currentMeetingPoint={ride.meeting_point}
-          onClose={() => setShowVoting(false)}
-          onUpdate={fetchLeaderMeetingPoint}
-        />
+      {isMember && (
+        <>
+          <RideGroupChat
+            open={panel === "chat"}
+            onOpenChange={closeOn("chat")}
+            rideId={ride.id}
+            rideName={`${event.name}, ${format(new Date(ride.departure_time), "EEE h:mm a")}`}
+          />
+          <MeetingPointVoting open={panel === "vote"} onOpenChange={closeOn("vote")} rideId={ride.id} />
+          <ShareRideDetails open={panel === "share"} onOpenChange={closeOn("share")} ride={ride} eventName={event.name} place={place} />
+          <InviteDialog open={panel === "invite"} onOpenChange={closeOn("invite")} rideId={ride.id} />
+          <PostRidePaymentDialog
+            open={panel === "fare"}
+            onOpenChange={closeOn("fare")}
+            rideId={ride.id}
+            members={joined}
+            currentUserId={userId}
+            travelMode={ride.travel_mode}
+            eventName={event.name}
+            onRecorded={refetch}
+          />
+          <AttendanceSurveyDialog
+            open={panel === "attendance"}
+            onOpenChange={closeOn("attendance")}
+            rideId={ride.id}
+            eventName={event.name}
+            onSubmitted={refetch}
+          />
+        </>
       )}
 
-      {showShare && (
-        <ShareRideDetails
-          rideId={ride.id}
-          event={event}
-          ride={{
-            departure_time: ride.departure_time,
-            travel_mode: ride.travel_mode,
-            meeting_point: leaderMeetingPoint ?? ride.meeting_point
-          }}
-          members={members}
-          driver={driver || null}
-          open={showShare}
-          onOpenChange={setShowShare}
-        />
+      {canManage && (
+        <EditRideDialog open={panel === "edit"} onOpenChange={closeOn("edit")} ride={ride} currentMemberCount={ride.riders.length} onRideUpdated={refetch} />
       )}
 
-      {showPayment && currentUserId && (
-        <UberPaymentDialog
-          open={showPayment}
-          onOpenChange={setShowPayment}
-          rideId={ride.id}
-          members={members}
-          currentUserId={currentUserId}
-        />
-      )}
-
-      <InviteDialog
-        open={showInvite}
-        onOpenChange={setShowInvite}
-        rideId={ride.id}
-      />
-
-      <AttendanceSurveyDialog
-        open={showAttendance}
-        onOpenChange={setShowAttendance}
-        rideId={ride.id}
-        eventName={event.name}
-      />
-
-      <EditRideDialog
-        open={showEditDialog}
-        onOpenChange={setShowEditDialog}
-        ride={ride}
-        event={event}
-        currentMemberCount={members.length}
-        onRideUpdated={fetchRideData}
-      />
-
-      <AlertDialog open={showLeaveDialog} onOpenChange={setShowLeaveDialog}>
+      <AlertDialog open={panel === "leave"} onOpenChange={closeOn("leave")}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Leave Ride Group</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to leave this ride group? Other members will be notified.
-            </AlertDialogDescription>
+            <AlertDialogTitle>Leave this ride?</AlertDialogTitle>
+            <AlertDialogDescription>The others will be told. You can rejoin while there is a seat.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={actionLoading}>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleLeaveRide} disabled={actionLoading}>
-              {actionLoading ? "Leaving..." : "Leave"}
+            <AlertDialogCancel disabled={busy}>Stay</AlertDialogCancel>
+            <AlertDialogAction disabled={busy} onClick={() => act(() => leaveRide(ride.id, userId), "You left the ride", "Could not leave this ride")}>
+              Leave
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+      <AlertDialog open={panel === "cancel"} onOpenChange={closeOn("cancel")}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Ride Group</AlertDialogTitle>
+            <AlertDialogTitle>Cancel this ride?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete this ride group? This action cannot be undone.
+              {ride.riders.length > 1
+                ? `${ride.riders.length - 1} other ${ride.riders.length === 2 ? "person is" : "people are"} in it. They will be told, and the chat will be deleted.`
+                : "It cannot be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={actionLoading}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={busy}>Keep it</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleDeleteRide}
-              disabled={actionLoading}
+              disabled={busy}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={async () => {
+                if (await act(() => cancelRide(ride.id), "Ride cancelled", "Could not cancel this ride")) navigate(`/events/${event.id}`);
+              }}
             >
-              {actionLoading ? "Deleting..." : "Delete"}
+              Cancel ride
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

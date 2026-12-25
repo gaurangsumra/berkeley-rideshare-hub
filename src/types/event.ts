@@ -1,27 +1,25 @@
-/** Normalized Haas event with a flat title string */
+/** An event from the Haas Campus Groups calendar (see netlify/shared/haas-feed.ts). */
 export interface HaasEvent {
+  uid: string;
   title: string;
   startDate: string;
   endDate: string;
-  location: string;
+  /** null when Campus Groups hides it behind its own sign-in */
+  location: string | null;
   description: string;
   url: string;
-  uid: string;
-  latitude: number | null;
-  longitude: number | null;
-  distanceFromHaas: number | null;
 }
 
-/** Raw shape from haas-events.json before normalization */
-export interface RawHaasEvent {
-  title: { params: { ENCODING: string }; val: string };
+/** One line on the Events page, whichever source it came from. */
+export interface UpcomingEvent {
+  key: string;
+  title: string;
   startDate: string;
-  endDate: string;
-  location: string;
+  place: string | null;
   description: string;
-  url: string;
-  uid: string;
-  latitude: number | null;
-  longitude: number | null;
-  distanceFromHaas: number | null;
+  href: string;
+  rides: number;
+  openSeats: number;
+  /** The signed-in user already has a ride to it */
+  going: boolean;
 }

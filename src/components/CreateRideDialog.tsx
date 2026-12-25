@@ -11,172 +11,109 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { format } from "date-fns";
 import { toast } from "sonner";
+import { CARPOOL, isCarpool, RIDESHARE, tellRiders } from "@/lib/rides";
+import { errorMessage } from "@/lib/utils";
 
 interface CreateRideDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  eventId: string;
-  eventDate?: string;
-  onRideCreated: () => void;
-  initialInvitees?: string[];
+  eventDate: string;
+  /** Resolves when the form is submitted, so an event from the Haas calendar is
+   *  only saved once somebody offers a ride to it. */
+  getEventId: () => Promise<string>;
+  onRideCreated: (eventId: string) => void;
+  invitees?: string[];
 }
 
-const calculateDefaultTime = (eventDate: string): string => {
-  const eventDateTime = new Date(eventDate);
-  // Subtract 1 hour (3600000 milliseconds)
-  const departureTime = new Date(eventDateTime.getTime() - 60 * 60 * 1000);
-  // Format as HH:MM for input[type="time"]
-  return departureTime.toTimeString().slice(0, 5);
-};
+const HOUR = 60 * 60 * 1000;
 
-export const CreateRideDialog = ({
-  open,
-  onOpenChange,
-  eventId,
-  eventDate,
-  onRideCreated,
-  initialInvitees,
-}: CreateRideDialogProps) => {
-  const [loading, setLoading] = useState(false);
-
-  const [formData, setFormData] = useState({
-    date: eventDate ? new Date(eventDate).toISOString().split('T')[0] : "",
-    time: eventDate ? calculateDefaultTime(eventDate) : "",
-    rideshare: false,
+/** Leaving an hour before the event is the usual case. Local date, not UTC: an
+ *  evening event in Berkeley is already "tomorrow" in UTC. */
+const defaults = (eventDate: string) => {
+  const departure = new Date(new Date(eventDate).getTime() - HOUR);
+  return {
+    date: format(departure, "yyyy-MM-dd"),
+    time: format(departure, "HH:mm"),
+    rideshare: true,
     carpool: false,
     rideshareCapacity: 4,
     maxCapacity: 3,
     minCapacity: 1,
-  });
+  };
+};
 
-  // Update form data when event date changes or dialog opens
+export const CreateRideDialog = ({ open, onOpenChange, eventDate, getEventId, onRideCreated, invitees = [] }: CreateRideDialogProps) => {
+  const [loading, setLoading] = useState(false);
+  const [formData, setFormData] = useState(() => defaults(eventDate));
+
   useEffect(() => {
-    if (open && eventDate) {
-      setFormData({
-        date: new Date(eventDate).toISOString().split('T')[0],
-        time: calculateDefaultTime(eventDate),
-        rideshare: false,
-        carpool: false,
-        rideshareCapacity: 4,
-        maxCapacity: 3,
-        minCapacity: 1,
-      });
-    }
+    if (open) setFormData(defaults(eventDate));
   }, [open, eventDate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.date || !formData.time) {
-      toast.error("Please fill in all fields");
+    if (!formData.rideshare && !formData.carpool) {
+      toast.error("Choose Uber or Lyft, or your own car");
       return;
     }
-
-    if (!formData.rideshare && !formData.carpool) {
-      toast.error("Please select at least one travel option");
+    const departure = new Date(`${formData.date}T${formData.time}`);
+    if (departure < new Date()) {
+      toast.error("The departure time has already passed");
+      return;
+    }
+    const seats = Math.min(formData.rideshare ? formData.rideshareCapacity : Infinity, formData.carpool ? formData.maxCapacity + 1 : Infinity);
+    if (invitees.length + 1 > seats) {
+      toast.error(`You're inviting ${invitees.length} people, so the ride needs at least ${invitees.length + 1} seats`);
       return;
     }
 
     try {
       setLoading(true);
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error("Not authenticated");
+      if (!session) throw new Error("Please sign in again");
+      const userId = session.user.id;
+      const eventId = await getEventId();
 
-      const departureTime = new Date(`${formData.date}T${formData.time}`).toISOString();
-      const rideGroupsToCreate = [];
-
-      if (formData.rideshare) {
-        rideGroupsToCreate.push({
-          event_id: eventId,
-          departure_time: departureTime,
-          travel_mode: "Rideshare (Uber/Lyft)",
-          capacity: formData.rideshareCapacity,
-          min_capacity: 1,
-          created_by: session.user.id,
-        });
-      }
-
-      if (formData.carpool) {
-        rideGroupsToCreate.push({
-          event_id: eventId,
-          departure_time: departureTime,
-          travel_mode: "Carpool (Student Driver)",
-          capacity: formData.maxCapacity + 1,
-          min_capacity: formData.minCapacity,
-          created_by: session.user.id,
-        });
-      }
-
-      const { data: rideGroups, error: rideError } = await supabase
-        .from('ride_groups')
-        .insert(rideGroupsToCreate)
-        .select();
-
+      const shared = { event_id: eventId, departure_time: departure.toISOString(), created_by: userId };
+      const { data: rides, error: rideError } = await supabase
+        .from("ride_groups")
+        .insert([
+          ...(formData.rideshare ? [{ ...shared, travel_mode: RIDESHARE, capacity: formData.rideshareCapacity, min_capacity: 1 }] : []),
+          ...(formData.carpool ? [{ ...shared, travel_mode: CARPOOL, capacity: formData.maxCapacity + 1, min_capacity: formData.minCapacity }] : []),
+        ])
+        .select("id, travel_mode");
       if (rideError) throw rideError;
 
-      // Add user as member to all created ride groups
-      const memberInserts = rideGroups.map((rg) => ({
-        ride_id: rg.id,
-        user_id: session.user.id,
-        status: 'joined',
-        role: rg.travel_mode === 'Carpool (Student Driver)' ? 'driver' : null,
-      }));
-
-      // Add initial invitees
-      if (initialInvitees && initialInvitees.length > 0) {
-        rideGroups.forEach(rg => {
-          initialInvitees.forEach(inviteeId => {
-            memberInserts.push({
-              ride_id: rg.id,
-              user_id: inviteeId,
-              status: 'invited',
-              role: null
-            });
-          });
-        });
+      const { error: memberError } = await supabase.from("ride_members").insert(
+        rides.flatMap((ride) => [
+          { ride_id: ride.id, user_id: userId, status: "joined", role: isCarpool(ride) ? "driver" : null },
+          ...invitees.map((id) => ({ ride_id: ride.id, user_id: id, status: "invited", role: null })),
+        ])
+      );
+      if (memberError) {
+        // A ride with nobody in it helps no one.
+        await supabase.from("ride_groups").delete().in("id", rides.map((ride) => ride.id));
+        throw memberError;
       }
 
-      const { error: memberError } = await supabase
-        .from('ride_members')
-        .insert(memberInserts);
-
-      if (memberError) throw memberError;
-
-      // Send notifications to invitees
-      if (initialInvitees && initialInvitees.length > 0) {
-        // We can do this async without awaiting to speed up UI
-        rideGroups.forEach(rg => {
-          initialInvitees.forEach(async (inviteeId) => {
-            await supabase.from('notifications').insert({
-              user_id: inviteeId,
-              ride_id: rg.id,
-              type: 'ride_invite',
-              title: 'Ride Invitation',
-              message: `You have been invited to a ride group for this event.`
-            });
+      if (invitees.length > 0) {
+        for (const ride of rides) {
+          await tellRiders(ride.id, userId, {
+            type: "ride_invite",
+            title: "Ride invitation",
+            message: `You're invited to a ride leaving ${format(departure, "EEEE 'at' h:mm a")}`,
           });
-        });
+        }
       }
 
-      const message = rideGroups.length > 1
-        ? "Ride groups created successfully!"
-        : "Ride group created successfully!";
-      toast.success(message);
-
+      toast.success(rides.length > 1 ? "Your rides are up" : "Your ride is up");
       onOpenChange(false);
-      onRideCreated();
-      setFormData({
-        date: "",
-        time: "",
-        rideshare: false,
-        carpool: false,
-        rideshareCapacity: 4,
-        maxCapacity: 3,
-        minCapacity: 1,
-      });
+      onRideCreated(eventId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to create ride group");
+      toast.error(errorMessage(error, "Could not create the ride"));
     } finally {
       setLoading(false);
     }
@@ -186,16 +123,18 @@ export const CreateRideDialog = ({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[450px]">
         <DialogHeader>
-          <DialogTitle>Create Ride Group</DialogTitle>
+          <DialogTitle>Offer a ride</DialogTitle>
           <DialogDescription>
-            Set up a new ride group for this event
+            {invitees.length > 0
+              ? `${invitees.length} ${invitees.length === 1 ? "person" : "people"} will get an invitation`
+              : "Other students going to this event can join it"}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <Label htmlFor="date">Departure Date *</Label>
+              <Label htmlFor="date">Departure date</Label>
               <Input
                 id="date"
                 type="date"
@@ -205,7 +144,7 @@ export const CreateRideDialog = ({
               />
             </div>
             <div>
-              <Label htmlFor="time">Departure Time *</Label>
+              <Label htmlFor="time">Departure time</Label>
               <Input
                 id="time"
                 type="time"
@@ -217,7 +156,7 @@ export const CreateRideDialog = ({
           </div>
 
           <div>
-            <Label>Travel Options * (select at least one)</Label>
+            <p className="text-sm font-medium">How are you getting there?</p>
             <div className="mt-2 space-y-3">
               <div className="space-y-1">
                 <div className="flex items-center space-x-2">
@@ -227,11 +166,11 @@ export const CreateRideDialog = ({
                     onCheckedChange={(checked) => setFormData({ ...formData, rideshare: checked as boolean })}
                   />
                   <Label htmlFor="rideshare" className="font-normal cursor-pointer">
-                    Rideshare (Splitting an Uber/Lyft)
+                    Uber or Lyft
                   </Label>
                 </div>
                 <p className="text-xs text-muted-foreground ml-6">
-                  No car needed - split the cost with the group
+                  No car needed. Everyone splits the fare.
                 </p>
               </div>
               <div className="space-y-1">
@@ -242,13 +181,11 @@ export const CreateRideDialog = ({
                     onCheckedChange={(checked) => setFormData({ ...formData, carpool: checked as boolean })}
                   />
                   <Label htmlFor="carpool" className="font-normal cursor-pointer">
-                    Carpool (Student Driver)
+                    My own car
                   </Label>
                 </div>
                 <p className="text-xs text-muted-foreground ml-6">
-                  {formData.carpool
-                    ? "✓ You'll be the driver for this ride"
-                    : "You'll drive your car and offer rides"}
+                  You drive and take passengers.
                 </p>
               </div>
             </div>
@@ -256,11 +193,12 @@ export const CreateRideDialog = ({
 
           {formData.rideshare && (
             <div className="space-y-2 p-4 bg-muted/50 rounded-lg">
-              <Label htmlFor="rideshareCapacity">Rideshare Capacity</Label>
+              <Label htmlFor="rideshareCapacity">Seats, including you</Label>
               <Input
                 id="rideshareCapacity"
                 type="number"
-                min="1"
+                min="2"
+                max="7"
                 value={formData.rideshareCapacity}
                 onChange={(e) => setFormData({
                   ...formData,
@@ -268,16 +206,13 @@ export const CreateRideDialog = ({
                 })}
                 className="mt-1"
               />
-              <p className="text-xs text-muted-foreground">
-                How many people can join this rideshare
-              </p>
             </div>
           )}
 
           {formData.carpool && (
             <div className="space-y-4 p-4 bg-muted/50 rounded-lg">
               <div>
-                <Label htmlFor="maxCapacity">Maximum Passengers (excluding driver)</Label>
+                <Label htmlFor="maxCapacity">Passenger seats</Label>
                 <Input
                   id="maxCapacity"
                   type="number"
@@ -292,7 +227,7 @@ export const CreateRideDialog = ({
                 />
               </div>
               <div>
-                <Label htmlFor="minCapacity">Minimum Passengers Needed</Label>
+                <Label htmlFor="minCapacity">Fewest passengers you'd drive for</Label>
                 <Input
                   id="minCapacity"
                   type="number"
@@ -305,9 +240,6 @@ export const CreateRideDialog = ({
                   })}
                   className="mt-1"
                 />
-                <p className="text-xs text-muted-foreground mt-1">
-                  Need at least {formData.minCapacity} passenger{formData.minCapacity > 1 ? 's' : ''}, max {formData.maxCapacity}
-                </p>
               </div>
             </div>
           )}
@@ -322,7 +254,7 @@ export const CreateRideDialog = ({
               Cancel
             </Button>
             <Button type="submit" disabled={loading}>
-              {loading ? "Creating..." : "Create Ride Group"}
+              {loading ? "Saving..." : "Offer ride"}
             </Button>
           </div>
         </form>
